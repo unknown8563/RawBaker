@@ -1,6 +1,6 @@
 # RawBaker update packages
 
-The app queries public releases in `VULCAN-HUB/RawBaker` without authentication. Checks and downloads are initiated by the user. Stable builds exclude prereleases; Preview builds include them. Versions are compared numerically with prerelease ordering. Older versions are never offered as upgrades.
+The app queries public releases in `unknown8563/RawBaker` without authentication. Checks and downloads are initiated by the user. Stable builds exclude prereleases; Preview builds include them. Versions are compared numerically with prerelease ordering. Older versions are never offered as upgrades.
 
 An eligible release must contain `rawbaker-update-v1.json` with the following schema. Values below are placeholders for the release build, not a usable feed.
 
