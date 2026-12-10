@@ -4,9 +4,9 @@
 
 사진 여러 장의 일괄 변환부터 개별 사진 보정과 레이어 디자인까지 한곳에서 작업하는 로컬 데스크톱 앱입니다.
 
-**[다운로드](https://github.com/VULCAN-HUB/RawBaker/releases/tag/Beta-Ver.0.27.0)** · **[사용 안내](DEVICE-TEST.md)**
+**[다운로드](https://github.com/unknown8563/RawBaker/releases/tag/Beta-Ver.0.27.0)** · **[사용 안내](DEVICE-TEST.md)**
 
-제작: **Unknown** · [홈페이지](https://vulcan-hub.github.io/) · [YouTube](https://www.youtube.com/@unknown8563)
+제작: **Unknown** · [홈페이지](https://unknown8563.github.io/) · [YouTube](https://www.youtube.com/@unknown8563)
 
 > 현재 배포본의 앱 내 업데이트 확인은 동작하지 않습니다. 새 버전은 Releases에서 직접 받으세요.
 
@@ -49,7 +49,7 @@ Windows 빌드: 가상환경 `venv`에 의존성을 설치하고 `pyinstaller bu
 
 [보안 취약점 신고](SECURITY.md) · [게시 전 체크리스트](PUBLICATION_CHECKLIST.md) · [AI 및 자동화 행동 규칙](AI_AUTOMATION_RULES.md)
 
-[공개 정책: VULCAN-0.3](https://github.com/VULCAN-HUB/RawBaker/blob/main/PUBLICATION_POLICY.md)
+[공개 정책: VULCAN-0.3](https://github.com/unknown8563/RawBaker/blob/main/PUBLICATION_POLICY.md)
 
 ## 앱 정보와 업데이트
 
