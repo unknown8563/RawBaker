@@ -2,7 +2,7 @@
 
 RawBaker의 보안 취약점으로 의심되는 내용은 공개 Issue나 공개 지원 채널 대신 **GitHub 비공개 취약점 신고**를 이용해 주세요.
 
-[비공개 취약점 신고하기](https://github.com/VULCAN-HUB/RawBaker/security/advisories/new)
+[비공개 취약점 신고하기](https://github.com/unknown8563/RawBaker/security/advisories/new)
 
 이 저장소의 Private vulnerability reporting 기능은 2026-10-01 활성화 상태를 확인했습니다. GitHub 로그인이 필요합니다. 신고 경로를 사용할 수 없다면 취약점 상세를 공개 Issue로 대신 게시하지 말고, 상세 내용 없이 유지관리자에게 비공개 연락 경로를 요청해 주세요.
 
