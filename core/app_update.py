@@ -10,7 +10,7 @@ import threading
 from urllib.parse import urlsplit, quote
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
-REPOSITORY = 'VULCAN-HUB/RawBaker'
+REPOSITORY = 'unknown8563/RawBaker'
 API = f'https://api.github.com/repos/{REPOSITORY}/releases'
 MANIFEST = 'rawbaker-update-v1.json'
 
@@ -26,8 +26,9 @@ class Cancelled(UpdateError):
 @total_ordering
 class Version:
     def __init__(self, text):
-        # Existing Editor tags used two numeric components.
-        m = re.fullmatch(r'v?(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?', text)
+        # Record-rule tags (Beta-Ver.0.28.0, Ver.1.0.0-RC1) and older v0.25-style tags.
+        # The Beta- prefix marks major 0 only; GitHub's prerelease flag carries the channel.
+        m = re.fullmatch(r'(?:v|Beta-Ver\.|Ver\.)?(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?', text)
         if not m:
             raise UpdateError('metadata')
         self.base = tuple(int(x or 0) for x in m.group(1, 2, 3))

@@ -11,7 +11,7 @@ def release(tag='v0.28.0-editor-preview', preview=True):
     name = 'RawBaker-Editor-0.28-Windows-x64.zip'
     asset = lambda n, size: dict(name=n, size=size, browser_download_url=f'https://github.com/{REPOSITORY}/releases/download/{tag}/{n}')
     r = dict(tag_name=tag, prerelease=preview, draft=False, assets=[asset(name, len(payload)), asset(MANIFEST, 100)])
-    m = dict(schema=1, app_id='com.vulcanhub.rawbaker', tag=tag, version=tag[1:], commit='a'*40,
+    m = dict(schema=1, app_id='com.vulcanhub.rawbaker', tag=tag, version=tag, commit='a'*40,
              channel='preview' if preview else 'stable', packages=[dict(os='windows', arch='x64', kind='portable-zip',
              name=name, size=len(payload), sha256=hashlib.sha256(payload).hexdigest())])
     return r, m, payload
@@ -67,7 +67,7 @@ def test_verified_download_cancel_and_retry(tmp_path):
 
 def test_feed_and_missing_metadata():
     r,m,_=release()
-    assert check('0.27.0-editor-preview',True,('windows','x64','portable-zip'),lambda u:m if u.endswith(MANIFEST) else [r]).version=='0.28.0-editor-preview'
+    assert check('0.27.0-editor-preview',True,('windows','x64','portable-zip'),lambda u:m if u.endswith(MANIFEST) else [r]).version=='v0.28.0-editor-preview'
     r['assets']=[]
     with pytest.raises(UpdateError,match='package'):check('0.27.0-editor-preview',True,('windows','x64','portable-zip'),lambda u:[r])
     with pytest.raises(UpdateError,match='empty'):check('0.27',True,('windows','x64','portable-zip'),lambda u:[])
@@ -80,3 +80,34 @@ def test_duplicate_check_and_disabled_apply():
     c.check();c.check()
     assert c.state=='checking' and len(runs)==1
     assert c.apply() is False
+
+
+@pytest.mark.parametrize('a,b', [('Beta-Ver.0.27.0','Beta-Ver.0.28.0'), ('Beta-Ver.0.28.0-SNAPSHOT','Beta-Ver.0.28.0'),
+                                 ('Ver.1.0.0-RC1','Ver.1.0.0'), ('Beta-Ver.0.99.9','Ver.1.0.0-RC1'), ('0.27.0','Beta-Ver.0.27.1')])
+def test_record_rule_tags(a,b):
+    # Tags follow the GitHub record rule: Beta-Ver.X.Y.Z, -SNAPSHOT, Ver.X.Y.Z-RC1, Ver.X.Y.Z.
+    assert Version(a) < Version(b)
+    assert Version('Beta-Ver.0.27.0') == Version('0.27.0')
+
+
+def test_repository_and_current_version_use_new_names():
+    from ui.app_update import current_version
+    from version import VERSION_TUPLE
+    assert REPOSITORY == 'unknown8563/RawBaker'
+    assert current_version() == 'Beta-Ver.%d.%d.%d' % VERSION_TUPLE[:3]
+
+
+def test_beta_tag_feed_offers_newer_and_not_same():
+    r,m,_=release('Beta-Ver.0.28.0')
+    loader=lambda u:m if u.endswith(MANIFEST) else [r]
+    assert check('Beta-Ver.0.27.0',True,('windows','x64','portable-zip'),loader).version=='Beta-Ver.0.28.0'
+    assert check('Beta-Ver.0.28.0',True,('windows','x64','portable-zip'),loader) is None
+    assert check('Ver.1.0.0',False,('windows','x64','portable-zip'),loader) is None
+
+
+def test_manifest_tool_matches_app_rules(tmp_path):
+    from tools.make_update_manifest import build
+    z = tmp_path / 'RawBaker-Editor-Beta-Ver.0.28.0-Windows-x64.zip'; z.write_bytes(b'zip')
+    m = build(z, 'b' * 40)
+    assert m['tag'] == m['version'] and m['tag'].startswith(('Beta-Ver.', 'Ver.'))
+    with pytest.raises(UpdateError): build(z, 'main')

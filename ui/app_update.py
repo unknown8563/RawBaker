@@ -11,7 +11,7 @@ from version import VERSION_TUPLE, IS_BETA
 
 
 def current_version():
-    return '.'.join(map(str, VERSION_TUPLE[:3])) + ('-editor-preview' if IS_BETA else '')
+    return ('Beta-Ver.' if IS_BETA else 'Ver.') + '.'.join(map(str, VERSION_TUPLE[:3]))
 
 
 def build_target():
