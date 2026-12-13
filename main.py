@@ -95,13 +95,9 @@ def main():
         QFontDatabase.addApplicationFont(str(ffile))
     app.setFont(QFont("Pretendard", 10))
 
-    if "--legacy" in sys.argv:
-        from ui.main_window import MainWindow
-        win = MainWindow(lang, lang_key)
-    else:
-        from ui.editor_window import EditorWindow as StudioWindow
-        win = StudioWindow(lang, lang_key, storage_root=Path(smoke_root.name)/"sessions" if smoke_root else None,
-                           offer_recovery=not bool(smoke_root))
+    from ui.editor_window import EditorWindow as StudioWindow
+    win = StudioWindow(lang, lang_key, storage_root=Path(smoke_root.name)/"sessions" if smoke_root else None,
+                       offer_recovery=not bool(smoke_root))
     win.show()
     # Files or folders handed to the program (dropped on its icon, "Open with") go straight into the batch list.
     opened = [arg for arg in sys.argv[1:] if not arg.startswith("-") and Path(arg).exists() and not arg.lower().endswith(".rbproj")]
