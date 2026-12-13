@@ -522,5 +522,15 @@
   "허용 범위는 0~100입니다.": "Tolerance must be between 0 and 100.",
   "현재 PSD 가져오기는 RGB 8비트만 지원합니다.": "PSD import currently supports 8-bit RGB only.",
   "화면 픽셀 버퍼를 만들 메모리가 부족합니다. 빠른 미리보기를 사용하세요.": "Not enough memory for the screen pixel buffer. Use Quick preview.",
-  "회전은 90도 단위입니다.": "Rotation must be in 90-degree increments."
+  "회전은 90도 단위입니다.": "Rotation must be in 90-degree increments.",
+  "기본": "Basic",
+  "톤 세부": "Tone details",
+  "빨강": "Red",
+  "주황": "Orange",
+  "노랑": "Yellow",
+  "초록": "Green",
+  "청록": "Aqua",
+  "파랑": "Blue",
+  "보라": "Purple",
+  "자홍": "Magenta"
 }

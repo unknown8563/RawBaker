@@ -1,9 +1,10 @@
 """Shared neutral workspace styling and precise, keyboard-accessible sliders."""
 from pathlib import Path
 from PyQt5.QtCore import Qt, QByteArray, QSize
-from PyQt5.QtGui import QIcon, QPixmap, QPainter
+from PyQt5.QtGui import QIcon, QPixmap, QPainter, QValidator
 from PyQt5.QtSvg import QSvgRenderer
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QSlider, QAbstractSpinBox
+from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QSlider, QAbstractSpinBox,
+                             QDoubleSpinBox, QToolButton)
 
 STYLE = """QWidget { background:#1b1b1e; color:#c6c6cc; font-size:11px; font-family:"Malgun Gothic"; }
 QMainWindow { background:#171717; }
@@ -52,24 +53,93 @@ QMenu::item:selected { background:#3d394b; }
 """
 
 
-def slider_row(label, spin):
-    """Keep the existing spin as the source of truth, commit drags on release."""
+def factor_to_display(value):
+    """0..3 multiplier (1 = unchanged) shown as -100..+100 so every slider rests at 0."""
+    return round((value - 1) * 100) if value < 1 else round((value - 1) * 50)
+
+
+def display_to_factor(display):
+    return 1 + display / 100 if display < 0 else 1 + display / 50
+
+
+class FactorSpin(QDoubleSpinBox):
+    """Stores the multiplier the renderer uses; shows and steps the unified -100..+100 value."""
+
+    def __init__(self):
+        super().__init__(); self.setDecimals(2); self.setRange(0, 3); self.setValue(1)
+
+    def textFromValue(self, value):
+        return str(factor_to_display(value))
+
+    def valueFromText(self, text):
+        return display_to_factor(int(text))
+
+    def validate(self, text, pos):
+        if text in ('', '-', '+'):
+            return QValidator.Intermediate, text, pos
+        try:
+            ok = -100 <= int(text) <= 100
+        except ValueError:
+            return QValidator.Invalid, text, pos
+        return (QValidator.Acceptable if ok else QValidator.Invalid), text, pos
+
+    def stepBy(self, steps):
+        self.setValue(display_to_factor(max(-100, min(100, factor_to_display(self.value()) + steps))))
+
+
+def slider_row(label, spin, on_drag=None):
+    """The spin stays the source of truth. While dragging, on_drag(value) previews; release commits once.
+    on_drag(None) tells the owner the drag ended so it can drop its preview."""
     row = QWidget(); row.setFixedHeight(34)
     box = QHBoxLayout(row); box.setContentsMargins(0, 0, 0, 0); box.setSpacing(6)
     label_widget = QLabel(label); label_widget.setFixedWidth(62); box.addWidget(label_widget)
     spin.setButtonSymbols(QAbstractSpinBox.NoButtons); spin.setFixedWidth(48); spin.setAlignment(Qt.AlignRight)
     spin.setAccessibleName(label)
     slider = QSlider(Qt.Horizontal); slider.setAccessibleName(label)
-    scale = 100 if spin.singleStep() < 1 else 1
-    slider.setRange(round(spin.minimum()*scale), round(spin.maximum()*scale))
-    slider.setSingleStep(max(1, round(spin.singleStep()*scale)))
-    slider.setValue(round(spin.value()*scale)); slider.setTracking(False)
-    slider.valueChanged.connect(lambda value: spin.setValue(value/scale))
+    if isinstance(spin, FactorSpin):
+        to_slider, from_slider = factor_to_display, display_to_factor
+        slider.setRange(-100, 100)
+    else:
+        scale = 100 if spin.singleStep() < 1 else 1
+        to_slider, from_slider = (lambda v: round(v * scale)), (lambda v: v / scale)
+        slider.setRange(round(spin.minimum()*scale), round(spin.maximum()*scale))
+        slider.setSingleStep(max(1, round(spin.singleStep()*scale)))
+    slider.setValue(to_slider(spin.value()))
+
+    def moved(value):
+        if slider.isSliderDown():
+            if on_drag: on_drag(from_slider(value))
+        else:
+            spin.setValue(from_slider(value))
+
+    def released():
+        if on_drag: on_drag(None)
+        spin.setValue(from_slider(slider.value()))
+    slider.valueChanged.connect(moved); slider.sliderReleased.connect(released)
+
     def sync(value):
-        slider.blockSignals(True); slider.setValue(round(value*scale)); slider.blockSignals(False)
+        slider.blockSignals(True); slider.setValue(to_slider(value)); slider.blockSignals(False)
     spin.valueChanged.connect(sync)
     box.addWidget(slider, 1); box.addWidget(spin)
     return row
+
+
+def fold_section(title, rows, folded, parent_layout):
+    """Header button that shows or hides a block of rows."""
+    button = QToolButton(); button.setText(title); button.setCheckable(True); button.setChecked(not folded)
+    button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon); button.setAutoRaise(True)
+    # Same look open or closed: only the arrow tells the state.
+    button.setStyleSheet('QToolButton,QToolButton:checked{background:transparent;border:none;padding:4px 0;font-weight:600;}')
+    button.setArrowType(Qt.DownArrow if not folded else Qt.RightArrow)
+    body = QWidget(); layout = QVBoxLayout(body); layout.setContentsMargins(0, 0, 0, 4); layout.setSpacing(0)
+    for row in rows: layout.addWidget(row)
+    body.setVisible(not folded)
+
+    def toggle(open_):
+        body.setVisible(open_); button.setArrowType(Qt.DownArrow if open_ else Qt.RightArrow)
+    button.toggled.connect(toggle)
+    parent_layout.addWidget(button); parent_layout.addWidget(body)
+    return button
 
 
 def tool_icon(kind):

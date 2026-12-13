@@ -47,11 +47,15 @@ from ui.studio_canvas import StudioCanvas, CurveEditor
 
 from ui.studio_navigator import Navigator
 
-from ui.studio_style import STYLE, slider_row, tool_icon
+from ui.studio_style import STYLE, slider_row, tool_icon, FactorSpin
 
 
 
 
+
+FACTOR_KEYS = ("contrast", "saturation")
+BAND_LABELS = {"red": "빨강", "orange": "주황", "yellow": "노랑", "green": "초록",
+               "cyan": "청록", "blue": "파랑", "purple": "보라", "magenta": "자홍"}
 
 class StudioJob(QThread):
 
@@ -559,7 +563,8 @@ class StudioWindow(QMainWindow):
 
         for index, (key, ko, low, high, step) in enumerate(names):
 
-            spin = QDoubleSpinBox(); spin.setRange(low, high); spin.setSingleStep(step); spin.setDecimals(2 if step < 1 else 0)
+            if key in FACTOR_KEYS: spin = FactorSpin()
+            else: spin = QDoubleSpinBox(); spin.setRange(low, high); spin.setSingleStep(step); spin.setDecimals(2 if step < 1 else 0)
 
             spin.setKeyboardTracking(False)
 
@@ -569,7 +574,7 @@ class StudioWindow(QMainWindow):
 
             self.edit_widgets[key] = spin
 
-            (form if index < 5 else advanced_form).addRow(slider_row(self.tr_text(ko, key.title()), spin))
+            (form if index < 5 else advanced_form).addRow(slider_row(self.tr_text(ko, key.title()), spin, lambda v, k=key: self.preview_adjust(k, v)))
 
         self.curve = QLineEdit("0:0, 0.5:0.5, 1:1")
 
@@ -581,7 +586,9 @@ class StudioWindow(QMainWindow):
 
         advanced_form.addRow(self.tr_text("톤 커브", "Tone curve"), self.curve_graph)
 
-        self.band = QComboBox(); self.band.addItems(list(BANDS)); self.band.currentIndexChanged.connect(self.load_band)
+        self.band = QComboBox()
+        for key in BANDS: self.band.addItem(localize(BAND_LABELS[key], self), key)
+        self.band.currentIndexChanged.connect(self.load_band)
 
         advanced_form.addRow(self.tr_text("색상별 조정", "Color adjustments"), self.band)
 
@@ -1152,7 +1159,7 @@ class StudioWindow(QMainWindow):
 
         self.loading_controls = True
 
-        for spin, value in zip(self.band_spins, edit.get("colors", {}).get(self.band.currentText(), [0, 0, 0])):
+        for spin, value in zip(self.band_spins, edit.get("colors", {}).get(self.band.currentData(), [0, 0, 0])):
 
             spin.setValue(value)
 
@@ -1164,6 +1171,7 @@ class StudioWindow(QMainWindow):
 
         try:
 
+            self.slider_preview_state = None
             edit_photos(self.project, [self.photo_id], edit)
 
             self.update_title(); self.debounce.start(80)
@@ -1173,6 +1181,29 @@ class StudioWindow(QMainWindow):
             self.error(error); self.load_controls()
 
 
+
+    def preview_adjust(self, key, value=None):
+        """Render a dragged value without changing the project; key None or value None ends the preview."""
+        if key is None or value is None:
+            if getattr(self, "slider_preview_state", None) is not None:
+                self.slider_preview_state = None; self.debounce.start(0)
+            return
+        edit = self.photo_edit()
+        if edit is None: return
+        edit[key] = value; self.preview_edit(edit)
+
+    def preview_band(self, index, value=None):
+        if value is None: return self.preview_adjust(None)
+        edit = self.photo_edit()
+        if edit is None: return
+        values = [s.value() for s in self.band_spins]; values[index] = value
+        edit.setdefault("colors", {})[self.band.currentData()] = values; self.preview_edit(edit)
+
+    def preview_edit(self, edit):
+        state = deepcopy(self.project.state); state["photos"][self.photo_id]["adjustments"] = edit
+        self.slider_preview_state = state
+        # Throttle without restarting on every move so a continuous drag keeps rendering.
+        if not self.debounce.isActive(): self.debounce.start(60)
 
     def adjust_changed(self, key):
 
@@ -1224,7 +1255,7 @@ class StudioWindow(QMainWindow):
 
         if edit is not None:
 
-            edit.setdefault("colors", {})[self.band.currentText()] = [s.value() for s in self.band_spins]
+            edit.setdefault("colors", {})[self.band.currentData()] = [s.value() for s in self.band_spins]
 
             self.commit_edit(edit)
 
@@ -1424,11 +1455,12 @@ class StudioWindow(QMainWindow):
 
         else: self.preview_max = max_side
 
-        if getattr(self,'brush_preview_state',None) is not None:max_side=1024
+        live = getattr(self,'brush_preview_state',None) or getattr(self,'slider_preview_state',None)
+        if live is not None:max_side=1024
 
         self.generation += 1
 
-        self.preview_request = (self.generation, Project(self.project.root, getattr(self,'brush_preview_state',None) or self.project.state), self.tabs.currentIndex(), self.photo_id, self.document_id,
+        self.preview_request = (self.generation, Project(self.project.root, live or self.project.state), self.tabs.currentIndex(), self.photo_id, self.document_id,
 
                                 self.before.isChecked() or self.tool.currentData() != "view", max_side)
 

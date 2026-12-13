@@ -17,7 +17,7 @@ from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFo
 
     QSlider, QGroupBox, QAction, QActionGroup, QSizePolicy, QAbstractSpinBox, QMessageBox, QFileDialog)
 
-from ui.studio_window import StudioWindow
+from ui.studio_window import StudioWindow, FACTOR_KEYS, BAND_LABELS
 
 from ui.studio_canvas import StudioCanvas, CurveEditor
 
@@ -25,7 +25,7 @@ from ui.studio_navigator import Navigator
 
 from ui.editor_canvas import EditorCanvas
 
-from ui.studio_style import tool_icon, slider_row
+from ui.studio_style import tool_icon, slider_row, fold_section, FactorSpin
 
 from ui.editor_style import STYLE
 
@@ -376,7 +376,8 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
 
         for key,lo,hi,step in [('exposure',-10,10,.1),('contrast',0,3,.05),('temperature',-100,100,1),('tint',-100,100,1),('highlights',-100,100,1),('shadows',-100,100,1),('whites',-100,100,1),('blacks',-100,100,1),('saturation',0,3,.05),('sharpness',0,100,1)]:
 
-            spin=QDoubleSpinBox();spin.setRange(lo,hi);spin.setSingleStep(step);spin.setDecimals(2 if step<1 else 0)
+            if key in FACTOR_KEYS:spin=FactorSpin()
+            else:spin=QDoubleSpinBox();spin.setRange(lo,hi);spin.setSingleStep(step);spin.setDecimals(2 if step<1 else 0)
 
             spin.setKeyboardTracking(False);spin.setValue(getattr(Adjustments(),key));spin.valueChanged.connect(lambda _,k=key:self.adjust_changed(k));self.edit_widgets[key]=spin
 
@@ -384,7 +385,9 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
 
         self.curve_graph=CurveEditor();self.curve_graph.edited.connect(self.graph_curve_changed)
 
-        self.band=QComboBox();self.band.addItems(list(BANDS));self.band.currentIndexChanged.connect(self.load_band)
+        self.band=QComboBox()
+        for key in BANDS:self.band.addItem(localize(BAND_LABELS[key],self),key)
+        self.band.currentIndexChanged.connect(self.load_band)
 
         self.band_spins=[]
 
@@ -536,17 +539,22 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
 
         self.tabifyDockWidget(propdock,colordock);colordock.raise_()
 
-        edits,box=self._box();names=[localize('노출', self),localize('대비', self),localize('색온도', self),localize('틴트', self),localize('하이라이트', self),localize('그림자', self),localize('흰색', self),localize('검정', self),localize('채도', self),localize('선명도', self)]
+        edits,box=self._box();names={'exposure':localize('노출', self),'contrast':localize('대비', self),'temperature':localize('색온도', self),'tint':localize('틴트', self),'highlights':localize('하이라이트', self),'shadows':localize('그림자', self),'whites':localize('흰색', self),'blacks':localize('검정', self),'saturation':localize('채도', self),'sharpness':localize('선명도', self)}
 
-        for (key,spin),name in zip(self.edit_widgets.items(),names):box.addWidget(slider_row(name,spin))
+        row=lambda key:slider_row(names[key],self.edit_widgets[key],lambda v,k=key:self.preview_adjust(k,v))
 
-        group=QGroupBox(localize('톤 커브', self));g=QVBoxLayout(group);g.addWidget(self.curve_graph);box.addWidget(group)
+        # Product scope 7: the basic five stay open, finer controls start folded.
+        fold_section(localize('기본', self),[row(k) for k in ('exposure','contrast','temperature','saturation','sharpness')],False,box)
 
-        form=QFormLayout();form.addRow(localize('색상별 조정', self),self.band)
+        fold_section(localize('톤 세부', self),[row(k) for k in ('tint','highlights','shadows','whites','blacks')],True,box)
 
-        for label,spin in zip([localize('색조', self),localize('채도', self),localize('밝기', self)],self.band_spins):form.addRow(label,spin)
+        fold_section(localize('톤 커브', self),[self.curve_graph],True,box)
 
-        box.addLayout(form);self.button(localize('프리셋 저장', self),self.save_preset,box);self.button(localize('프리셋 불러오기', self),self.load_preset,box);self.button(localize('보정 초기화', self),self.reset_edit,box);box.addStretch()
+        bands=[self.band]+[slider_row(label,spin,lambda v,i=i:self.preview_band(i,v)) for i,(label,spin) in enumerate(zip([localize('색조', self),localize('채도', self),localize('밝기', self)],self.band_spins))]
+
+        fold_section(localize('색상별 조정', self),bands,True,box)
+
+        self.button(localize('프리셋 저장', self),self.save_preset,box);self.button(localize('프리셋 불러오기', self),self.load_preset,box);self.button(localize('보정 초기화', self),self.reset_edit,box);box.addStretch()
 
         sc=QScrollArea();sc.setWidgetResizable(True);sc.setWidget(edits);self._dock('adjustments',localize('사진 보정', self),sc)
 
@@ -556,7 +564,7 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
 
                 if isinstance(field,(QLineEdit,QTextEdit,QSpinBox,QDoubleSpinBox)):
 
-                    if field in self.edit_widgets.values():
+                    if field in self.edit_widgets.values() or field in self.band_spins:
 
                         field.setFixedWidth(48);field.setSizePolicy(QSizePolicy.Fixed,QSizePolicy.Fixed)
 
