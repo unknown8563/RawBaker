@@ -64,6 +64,8 @@ QDockWidget::title { padding:5px 8px; font-weight:500; }
 QListWidget#layers::item:selected { background:#48434f; border-color:#80778f; }
 QListWidget#layers::item:selected:hover { background:#514b59; }
 """
+# Visible, clickable spin arrows (unstyled sub-controls rendered as thin dark lines).
+STYLE += f"QSpinBox::up-button,QDoubleSpinBox::up-button {{ subcontrol-origin:border; subcontrol-position:top right; width:16px; border:0; border-left:1px solid #3e3e43; }} QSpinBox::down-button,QDoubleSpinBox::down-button {{ subcontrol-origin:border; subcontrol-position:bottom right; width:16px; border:0; border-left:1px solid #3e3e43; }} QSpinBox::up-button:hover,QDoubleSpinBox::up-button:hover,QSpinBox::down-button:hover,QDoubleSpinBox::down-button:hover {{ background:#34343a; }} QSpinBox::up-arrow,QDoubleSpinBox::up-arrow {{ image:url({ASSETS}/chevron-up.svg); width:9px; height:9px; }} QSpinBox::down-arrow,QDoubleSpinBox::down-arrow {{ image:url({ASSETS}/chevron-down.svg); width:9px; height:9px; }}"
 STYLE += f"QCheckBox::indicator:checked {{ image:url({ASSETS}/check.svg); background:#aaaab8; }}"
 
 # Brand accents do not alter the canvas, document fonts or saved preferences.

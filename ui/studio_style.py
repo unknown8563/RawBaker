@@ -87,15 +87,29 @@ class FactorSpin(QDoubleSpinBox):
         self.setValue(display_to_factor(max(-100, min(100, factor_to_display(self.value()) + steps))))
 
 
-def slider_row(label, spin, on_drag=None):
-    """The spin stays the source of truth. While dragging, on_drag(value) previews; release commits once.
-    on_drag(None) tells the owner the drag ended so it can drop its preview."""
+class ResetSlider(QSlider):
+    """Double-click puts the value back to where the row started."""
+
+    def __init__(self, reset):
+        super().__init__(Qt.Horizontal); self.reset = reset
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton: self.reset()
+        else: super().mouseDoubleClickEvent(event)
+
+
+def slider_row(label, spin, on_drag=None, default=None):
+    """The spin stays the source of truth. While dragging, on_drag(value) previews and the number follows;
+    release commits once. on_drag(None) tells the owner the drag ended so it can drop its preview.
+    Double-click resets to default (the spin's value when the row is built)."""
+    default = spin.value() if default is None else default
     row = QWidget(); row.setFixedHeight(34)
     box = QHBoxLayout(row); box.setContentsMargins(0, 0, 0, 0); box.setSpacing(6)
     label_widget = QLabel(label); label_widget.setFixedWidth(62); box.addWidget(label_widget)
     spin.setButtonSymbols(QAbstractSpinBox.NoButtons); spin.setFixedWidth(48); spin.setAlignment(Qt.AlignRight)
     spin.setAccessibleName(label)
-    slider = QSlider(Qt.Horizontal); slider.setAccessibleName(label)
+    slider = ResetSlider(lambda: spin.setValue(default)); slider.setAccessibleName(label)
+    slider.setToolTip("더블클릭하면 처음 값으로 돌아갑니다.\nDouble-click to reset.")
     if isinstance(spin, FactorSpin):
         to_slider, from_slider = factor_to_display, display_to_factor
         slider.setRange(-100, 100)
@@ -104,17 +118,24 @@ def slider_row(label, spin, on_drag=None):
         to_slider, from_slider = (lambda v: round(v * scale)), (lambda v: v / scale)
         slider.setRange(round(spin.minimum()*scale), round(spin.maximum()*scale))
         slider.setSingleStep(max(1, round(spin.singleStep()*scale)))
+    slider.setPageStep(max(1, (slider.maximum() - slider.minimum()) // 20))  # a click on the groove moves a visible amount
     slider.setValue(to_slider(spin.value()))
+    start = [spin.value()]
+
+    def show_silently(value):
+        spin.blockSignals(True); spin.setValue(value); spin.blockSignals(False)
 
     def moved(value):
         if slider.isSliderDown():
+            show_silently(from_slider(value))  # the number follows the drag without committing
             if on_drag: on_drag(from_slider(value))
         else:
             spin.setValue(from_slider(value))
 
     def released():
         if on_drag: on_drag(None)
-        spin.setValue(from_slider(slider.value()))
+        show_silently(start[0]); spin.setValue(from_slider(slider.value()))  # back to the old value so the commit fires
+    slider.sliderPressed.connect(lambda: start.__setitem__(0, spin.value()))
     slider.valueChanged.connect(moved); slider.sliderReleased.connect(released)
 
     def sync(value):
@@ -122,6 +143,17 @@ def slider_row(label, spin, on_drag=None):
     spin.valueChanged.connect(sync)
     box.addWidget(slider, 1); box.addWidget(spin)
     return row
+
+
+def choose_item(parent, title, text, items):
+    """QInputDialog.getItem with a wrapped, readable explanation instead of one endless line."""
+    from PyQt5.QtWidgets import QInputDialog
+    dialog = QInputDialog(parent); dialog.setWindowTitle(title); dialog.setLabelText(text)
+    dialog.setComboBoxItems(items); dialog.setComboBoxEditable(False)
+    label = dialog.findChild(QLabel)
+    if label: label.setWordWrap(True); label.setMinimumWidth(380)
+    accepted = bool(dialog.exec_())
+    return dialog.textValue(), accepted
 
 
 def fold_section(title, rows, folded, parent_layout):

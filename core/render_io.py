@@ -45,7 +45,24 @@ def _decoded_frame(pixels, alpha=None, linear=False, divisor=255):
     return Frame._owned_render_result(rgb,alpha)
 
 
+UNREADABLE = "사진 파일을 읽을 수 없습니다. 손상되었거나 지원하지 않는 형식입니다."
+
+
 def decode_photo(path: str | Path, max_side=None, fast=False) -> Frame:
+    """Decodes a photo; a damaged or unknown file becomes one plain ValueError instead of a library message."""
+    try:
+        return _decode_photo(path, max_side, fast)
+    except (ValueError, MemoryError, FileNotFoundError, PermissionError):
+        raise
+    except Exception as error:
+        import rawpy
+        from PIL import UnidentifiedImageError
+        if isinstance(error, (UnidentifiedImageError, rawpy.LibRawError, EOFError, SyntaxError, OSError)):
+            raise ValueError(UNREADABLE) from error
+        raise
+
+
+def _decode_photo(path, max_side=None, fast=False):
     if max_side is not None and (type(max_side) is not int or max_side<1):raise ValueError('미리보기 크기가 잘못되었습니다.')
     from core.render_engine import resize
     def finish(frame):return resize(frame,max_side) if max_side else frame

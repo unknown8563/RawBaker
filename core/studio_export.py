@@ -18,6 +18,24 @@ def _chunk(kind, data):
     return struct.pack(">I", len(data)) + payload + struct.pack(">I", zlib.crc32(payload))
 
 
+# Tags that describe the source file's own pixel layout (and DNG raw-processing tags from 50706 up):
+# copied into a new image they would describe data that is not there.
+LAYOUT_TAGS = {254, 255, 258, 259, 262, 273, 277, 278, 279, 284, 322, 323, 324, 325, 330, 513, 514, 530, 531}
+
+
+def _dump_exif(ex):
+    """Camera EXIF (RAW files especially) may hold tags piexif can't write; drop those instead of failing the export."""
+    ex["0th"] = {tag: value for tag, value in ex["0th"].items() if tag not in LAYOUT_TAGS and tag < 50706}
+    try:
+        return piexif.dump(ex)
+    except Exception:
+        for ifd in ("0th", "Exif", "GPS", "Interop"):
+            for tag in list(ex.get(ifd) or {}):
+                try: piexif.dump({ifd: {tag: ex[ifd][tag]}})
+                except Exception: ex[ifd].pop(tag)
+        return piexif.dump(ex)
+
+
 def encode_export(frame, *, format="PNG", quality=95, bits=16, dpi=300, metadata="remove_all", source=None):
     format = format.upper()
     if format not in ("PNG", "JPEG", "TIFF", "WEBP") or metadata not in ("keep", "remove_gps", "remove_all"):
@@ -48,7 +66,7 @@ def encode_export(frame, *, format="PNG", quality=95, bits=16, dpi=300, metadata
             ex["1st"], ex["thumbnail"] = {}, None
             if metadata == "remove_gps":
                 ex["GPS"] = {}
-            exif = piexif.dump(ex)
+            exif = _dump_exif(ex)
     if format == "PNG":
         data = encode_png(frame, bits)
         density = round(dpi/0.0254)

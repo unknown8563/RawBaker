@@ -19,7 +19,7 @@ from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFo
 
 from ui.studio_window import StudioWindow, FACTOR_KEYS, BAND_LABELS
 
-from ui.studio_canvas import StudioCanvas, CurveEditor
+from ui.studio_canvas import StudioCanvas, CurveEditor, curve_panel
 
 from ui.studio_navigator import Navigator
 
@@ -44,6 +44,14 @@ from ui.layer_list import LayerList
 
 
 
+
+PHOTO, DESIGN = 1, 2
+WORKSPACE_TOOLS = {**{k: {DESIGN} for k in ('move', 'transform', 'select_rect', 'lasso', 'color_select', 'mask_brush',
+                                            'text', 'rectangle', 'ellipse', 'photo')},
+                   **{k: {PHOTO} for k in ('crop', 'brush', 'linear', 'radial', 'clone', 'heal')},
+                   'view': {PHOTO, DESIGN}}
+# Separator placed before each of these tools; 'view' starts the photo rail, so its separator is design-only.
+SEPARATOR_TABS = {'select_rect': {DESIGN}, 'view': {DESIGN}, 'brush': {PHOTO}, 'text': {DESIGN}}
 
 class WorkspaceStack(QStackedWidget):
 
@@ -78,21 +86,18 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
 
         self.setCentralWidget(self.tabs)
 
-        # Batch is a separate utility; the document/photo editor is built below.
-
+        # Batch conversion is the main workspace; photos picked there open in the photo editor below.
         self._batch_tab()
-
-        self.tabs.widget(0).layout().setContentsMargins(20,16,20,16)
-
-        for label in self.tabs.widget(0).findChildren(QLabel):label.setWordWrap(True)
 
         self.canvas = StudioCanvas(); self.canvas.gesture.connect(self.gesture)
 
         self.design_canvas = EditorCanvas(); self.design_canvas.tool = 'move'
 
-        self.design_canvas.colorPicked.connect(self.select_color_at);self.design_canvas.layerPicked.connect(self.pick_layer); self.design_canvas.cornerResized.connect(self.resize_corner)
+        self.design_canvas.colorPicked.connect(self.select_color_at);self.design_canvas.layerPicked.connect(self.pick_layer); self.design_canvas.cornerResized.connect(lambda corner,point:(self.resize_corner(corner,point),self.request_preview()))
 
         self.design_canvas.gesture.connect(self.move_layer)
+        self.design_canvas.layerClicked.connect(self.select_only_layer)
+        self.design_canvas.moveDragged.connect(self.preview_move);self.design_canvas.nudged.connect(self.nudge_layers)
 
         self.design_canvas.areaSelected.connect(self.set_selection)
 
@@ -151,15 +156,10 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
         self._create_tools()
 
         self._create_menus()
-        from ui.brand import brand_header
-        menu = self.menuBar()
-        self._brand_menu = menu
-        menu_container = QWidget()
-        menu_layout = QVBoxLayout(menu_container)
-        menu_layout.setContentsMargins(0,0,0,0); menu_layout.setSpacing(0)
-        self.brand_header = brand_header(self,self.show_about)
-        menu_layout.addWidget(self.brand_header); menu_layout.addWidget(menu)
-        self.setMenuWidget(menu_container)
+        # Owner decision 2026-12-13: no brand header row; About stays in the Help menu.
+        self._brand_menu = self.menuBar()
+        from ui.brand import load_brand_fonts
+        load_brand_fonts()  # About and the wordmark still use Rajdhani/Pretendard
         from ui.empty_canvas import EmptyCanvas
         self.empty_document = EmptyCanvas(self.design_canvas,
             self.tr_text('새 작업을 시작하세요', 'Start a new project'),
@@ -171,11 +171,14 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
             self.tr_text('가져온 사진을 선택하면 보정을 시작할 수 있습니다.', 'Select an imported photo to start adjusting it.'),
             [(self.tr_text('사진 가져오기', 'Import photos'), self.import_dialog)])
 
-        self.status = QLabel(self.tr_text('문서를 만들거나 사진을 가져오세요.', 'Create a document or import a photo.'))
+        self.status = QLabel(self.tr_text('준비', 'Ready'))
 
         self.statusBar().addWidget(self.status,1)
 
-        self.statusBar().addPermanentWidget(QLabel('RawBaker  ·  Unknown / @unknown8563'))
+        credit=QPushButton('RawBaker  ·  Unknown / @unknown8563');credit.setFlat(True);credit.setCursor(Qt.PointingHandCursor)
+        credit.setObjectName('statusCredit');credit.setToolTip(localize('RawBaker 정보', self));credit.setAccessibleName(localize('RawBaker 정보', self))
+        credit.setStyleSheet('QPushButton#statusCredit{background:transparent;border:none;padding:0 6px;} QPushButton#statusCredit:hover{color:#D35400;}')
+        credit.clicked.connect(self.show_about);self.statusBar().addPermanentWidget(credit)
 
         self.tabs.currentChanged.connect(self.workspace_changed)
 
@@ -192,6 +195,7 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
         saved=QSettings('RawBaker','RawBaker').value('editor/workspace-v1')
 
         if saved is not None:self.restoreState(saved)
+        self.tabs.setCurrentIndex(0);self.workspace_changed(0)
 
         self.tool.currentIndexChanged.connect(self.update_photo_options)
         self.photos.itemSelectionChanged.connect(self.update_readiness)
@@ -330,11 +334,13 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
 
         self.workspace_choice = QComboBox(); self.workspace_choice.addItems([localize('일괄 변환', self),localize('사진 보정', self),localize('문서 편집', self)])
 
-        self.workspace_choice.setMinimumWidth(150); self.workspace_choice.setCurrentIndex(2)
+        self.workspace_choice.setMinimumWidth(150); self.workspace_choice.setCurrentIndex(0)
 
         self.workspace_choice.currentIndexChanged.connect(self.tabs.setCurrentIndex)
 
-        mb.setCornerWidget(self.workspace_choice,Qt.TopRightCorner)
+        # QMenuBar sizes corner widgets by sizeHint, ignoring minimum width; a layout wrapper keeps it inside the window.
+        corner=QWidget();cl=QHBoxLayout(corner);cl.setContentsMargins(0,2,6,2);cl.addWidget(self.workspace_choice)
+        mb.setCornerWidget(corner,Qt.TopRightCorner)
 
 
 
@@ -383,7 +389,7 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
 
         self.curve=QLineEdit();self.curve.hide();self.curve.editingFinished.connect(self.curve_changed)
 
-        self.curve_graph=CurveEditor();self.curve_graph.edited.connect(self.graph_curve_changed)
+        self.curve_graph=CurveEditor();self.curve_graph.edited.connect(self.graph_curve_changed);self.curve_graph.dragging.connect(lambda p:self.preview_adjust(self.curve_graph.key,p))
 
         self.band=QComboBox()
         for key in BANDS:self.band.addItem(localize(BAND_LABELS[key],self),key)
@@ -523,7 +529,7 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
 
         self.layer_search=QLineEdit();self.layer_search.setPlaceholderText(localize('레이어 이름 검색', self));self.layer_search.textChanged.connect(self.filter_layers);box.addWidget(self.layer_search)
 
-        self.layers=LayerList();self.layers.relocateRequested.connect(self.relocate_layer);self.layers.dragHint.connect(lambda text:self.status.setText(text));self.layers.setObjectName('layers');self.layers.setIconSize(QSize(48,24));self.layers.currentItemChanged.connect(self.select_layer);self.layers.itemChanged.connect(self.layer_item_changed);box.addWidget(self.layers,1)
+        self.layers=LayerList(self);self.layers.relocateRequested.connect(self.relocate_layer);self.layers.dragHint.connect(lambda text:self.status.setText(text));self.layers.setObjectName('layers');self.layers.setIconSize(QSize(48,24));self.layers.currentItemChanged.connect(self.select_layer);self.layers.itemChanged.connect(self.layer_item_changed);box.addWidget(self.layers,1)
 
         self.layers.setSelectionMode(QListWidget.ExtendedSelection);self.layers.itemSelectionChanged.connect(self.layer_selection_changed)
 
@@ -548,7 +554,7 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
 
         fold_section(localize('톤 세부', self),[row(k) for k in ('tint','highlights','shadows','whites','blacks')],True,box)
 
-        fold_section(localize('톤 커브', self),[self.curve_graph],True,box)
+        fold_section(localize('톤 커브', self),[curve_panel(self.curve_graph)],True,box)
 
         bands=[self.band]+[slider_row(label,spin,lambda v,i=i:self.preview_band(i,v)) for i,(label,spin) in enumerate(zip([localize('색조', self),localize('채도', self),localize('밝기', self)],self.band_spins))]
 
@@ -592,7 +598,8 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
 
         row.addWidget(QLabel(localize('이동  ·  캔버스 정렬', self)))
 
-        for kind in ('left','center','right','top','middle','bottom'):self.icon_button(kind,kind,lambda _,k=kind:self.align_layer(k),row)
+        names={'left':'왼쪽 맞춤','center':'가로 가운데','right':'오른쪽 맞춤','top':'위쪽 맞춤','middle':'세로 가운데','bottom':'아래쪽 맞춤'}
+        self.align_buttons=[self.icon_button(kind,localize(names[kind], self),lambda _,k=kind:self.align_layer(k),row) for kind in names]
 
         self.perspective_corners=QCheckBox(localize('원근 모서리', self));self.perspective_corners.setToolTip(localize('선택한 레이어 전체의 네 모서리를 드래그합니다. 단일 원근 레이어에는 자동 적용됩니다.', self));self.perspective_corners.toggled.connect(lambda _:self.activate_tool('transform'));row.addWidget(self.perspective_corners)
 
@@ -604,7 +611,8 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
 
         self.photo_option_layout=row
 
-        self.button(localize('부분 작업 삭제', self),self.remove_local,row);self.button('100%',self.full_preview,row);self.button(localize('맞춤', self),self.fit_preview,row);row.addStretch();self.option_pages.addWidget(photo)
+        self.button(localize('부분 작업 삭제', self),self.remove_local,row);self.button('100%',self.full_preview,row);self.button(localize('맞춤', self),self.fit_preview,row);row.addStretch()
+        back=self.button(localize('← 일괄 변환으로', self),self.back_to_batch,row);back.setToolTip(localize('보정한 값은 일괄 변환에 그대로 반영됩니다.', self));self.option_pages.addWidget(photo)
 
         text=QWidget();row=QHBoxLayout(text);row.setContentsMargins(4,0,4,0);row.addWidget(QLabel(localize('텍스트 · 도형의 색상과 크기', self)))
 
@@ -662,11 +670,11 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
 
         self.addToolBar(Qt.LeftToolBarArea,self.tools_bar)
 
-        self.tool_actions={};group=QActionGroup(self);group.setExclusive(True)
+        self.tool_actions={};self.tool_separators={};group=QActionGroup(self);group.setExclusive(True)
 
         for kind,label,key in [('move',localize('이동', self),'V'),('transform',localize('자유 변형', self),'Ctrl+T'),('select_rect',localize('사각형 선택 · M', self),None),('lasso',localize('올가미 선택 · L', self),None),('color_select',localize('합성 색상 선택 · W', self),None),('mask_brush',localize('레이어 마스크 브러시', self),'K'),('view',localize('화면 이동', self),'H'),('crop',localize('자르기', self),'C'),('brush',localize('사진 부분 보정 브러시', self),'B'),('linear',localize('선형 마스크', self),None),('radial',localize('원형 마스크', self),None),('clone',localize('복제 도장', self),'S'),('heal',localize('잡티 제거', self),'J'),('text',localize('텍스트', self),'T'),('rectangle',localize('사각형', self),'U'),('ellipse',localize('타원', self),None),('photo',localize('사진 배치', self),None)]:
 
-            if kind in ('select_rect','view','brush','text'):self.tools_bar.addSeparator()
+            if kind in ('select_rect','view','brush','text'):self.tool_separators[kind]=self.tools_bar.addSeparator()
 
             action=QAction(tool_icon(kind),label,self);action.setCheckable(True)
 
@@ -738,7 +746,7 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
 
         self.workspace_choice.blockSignals(True);self.workspace_choice.setCurrentIndex(index);self.workspace_choice.blockSignals(False)
 
-        self.library.setVisible(index==0)
+        self.library.setVisible(False)  # the batch list replaces the project photo list
 
         for key in ('navigator','properties','color','layers'):self.docks[key].setVisible(index==2)
 
@@ -747,6 +755,9 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
         if 'advanced' in self.docks:self.docks['advanced'].setVisible(False)
 
         self.tools_bar.setVisible(index!=0);self.options_bar.setVisible(index!=0)
+        # Each workspace shows only its own tools; hidden actions also drop their shortcuts.
+        for kind,action in self.tool_actions.items():action.setVisible(index in WORKSPACE_TOOLS[kind])
+        for kind,separator in self.tool_separators.items():separator.setVisible(index in SEPARATOR_TABS[kind])
 
         self.update_photo_options()
 
@@ -942,6 +953,7 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
         self.blend_mode.setEnabled(bool(selected) and not group)
 
         self.layer_spins['opacity'].setEnabled(bool(selected) and not group)
+        for button in getattr(self,'align_buttons',[]):button.setEnabled(len(selected)==1 and not group)
 
         self.layer_visible.setEnabled(bool(selected) and not group);self.layer_locked.setEnabled(bool(selected) and not group)
 
@@ -1034,7 +1046,38 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
 
 
 
+    def preview_move(self,offset):
+        """When a layer is grabbed, render it apart from the rest once; the canvas then slides that picture."""
+        if offset is None:self.move_sprite=None;return
+        if getattr(self,'move_sprite',None) is not None or not self.document_id:return
+        token=self.move_sprite=object();ids=set(self.selected_layer_ids());doc_id=self.document_id
+        if not ids:return
+        background,sprite=deepcopy(self.project.state),deepcopy(self.project.state)
+        for layer in background['documents'][doc_id]['layers']:
+            if layer.get('id') in ids:layer['visible']=False
+        for layer in sprite['documents'][doc_id]['layers']:
+            if layer.get('id') not in ids:layer['visible']=False
+        side=min(max(self.design_canvas.image_size),2048);root=self.project.root
+        def run(cancelled,progress):
+            from core.project import Project
+            from core.studio_render import render_document,PhotoRenderer
+            from core.render_engine import to_pixels
+            renderer=PhotoRenderer()  # ponytail: decodes photo layers per grab; share the preview cache if big photos feel slow to pick up
+            return [to_pixels(render_document(Project(root,state),doc_id,renderer,side,cancelled),8) for state in (background,sprite)]
+        from ui.studio_window import StudioJob
+        job=StudioJob(run,self);self.jobs.append(job)
+        def show(result):
+            if self.move_sprite is token and self.design_canvas.drag_active():self.design_canvas.set_drag_layers(*result)
+        def finished():
+            self.jobs.remove(job);job.deleteLater()
+        job.result.connect(show);job.finished.connect(finished);job.start()
+
+    def nudge_layers(self,dx,dy):
+        if self.document_id and self.selected_layer_ids():self.batch_layer_action('move',{'dx':dx,'dy':dy})
+
     def move_layer(self,points,alt):
+        self.move_sprite=None
+        self.request_preview()  # the committed render replaces the drag picture, also when the move is refused
 
         doc=self.project.state['documents'].get(self.document_id)
 
@@ -1109,6 +1152,7 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
         old=getattr(self,'multi_outline',None)
 
         if old is not None:canvas.scene().removeItem(old);self.multi_outline=None
+        canvas.extra_outline=None
 
         if not hasattr(self,'layers'):return
 
@@ -1116,6 +1160,7 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
 
         layer=self.current_layer()
 
+        canvas.uniform_resize=len(ids)>1
         canvas.projective_handles=bool(ids) and ((len(ids)==1 and bool(layer) and bool(layer.get('warp'))) or (hasattr(self,'perspective_corners') and self.perspective_corners.isChecked()))
 
         if hasattr(self,'perspective_corners'):self.perspective_corners.setEnabled(bool(ids))
@@ -1164,7 +1209,7 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
 
         pen=QPen(QColor('#ccccdd'),1,Qt.DashLine);pen.setCosmetic(True)
 
-        self.multi_outline=canvas.scene().addPath(path,pen);self.multi_outline.setZValue(101)
+        self.multi_outline=canvas.scene().addPath(path,pen);self.multi_outline.setZValue(101);canvas.extra_outline=self.multi_outline
 
 
 
@@ -1405,6 +1450,7 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
         if hasattr(self,'design_canvas'):self.design_canvas.cancel_gesture()
 
         super().refresh()
+        self.refresh_batch()
         self.update_readiness()
 
 
@@ -1579,6 +1625,11 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
 
 
 
+    def select_only_layer(self,key):
+        if key and len(self.selected_layer_ids())>1:
+            for i in range(self.layers.count()):
+                if self.layers.item(i).data(Qt.UserRole)==key:self.layers.setCurrentRow(i,QItemSelectionModel.ClearAndSelect);return
+
     def pick_layer(self,key):
 
         for i in range(self.layers.count()):
@@ -1589,7 +1640,7 @@ class EditorWindow(EditorAdvanced,EditorGroups,StudioWindow):
 
                     self.layers.setCurrentItem(self.layers.item(i),QItemSelectionModel.NoUpdate);return
 
-                self.layers.setCurrentRow(i);return
+                self.layers.setCurrentRow(i,QItemSelectionModel.ClearAndSelect);return  # a plain click replaces the selection
 
         self.layers.setCurrentRow(-1)
 

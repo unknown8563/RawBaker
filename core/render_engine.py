@@ -70,6 +70,9 @@ class Adjustments:
     blacks: float = 0.0
     sharpness: float = 0.0            # 0 .. 100, 1px source-space Gaussian
     curve: tuple[tuple[float, float], ...] = field(default_factory=lambda: ((0., 0.), (1., 1.)))
+    curve_r: tuple[tuple[float, float], ...] = field(default_factory=lambda: ((0., 0.), (1., 1.)))  # per channel, after curve
+    curve_g: tuple[tuple[float, float], ...] = field(default_factory=lambda: ((0., 0.), (1., 1.)))
+    curve_b: tuple[tuple[float, float], ...] = field(default_factory=lambda: ((0., 0.), (1., 1.)))
 
     def __post_init__(self):
         bounds = {"exposure": (-10, 10), "contrast": (0, 3), "saturation": (0, 3),
@@ -80,12 +83,58 @@ class Adjustments:
             value = getattr(self, name)
             if type(value) not in (int, float) or not np.isfinite(value) or not low <= value <= high:
                 raise ValueError(f"Invalid adjustment: {name}")
-        curve = np.asarray(self.curve, dtype=np.float64)
-        if (curve.ndim != 2 or curve.shape[1] != 2 or not 2 <= len(curve) <= 32
-                or not np.isfinite(curve).all() or np.any((curve < 0) | (curve > 1))
-                or curve[0, 0] != 0 or curve[-1, 0] != 1 or np.any(np.diff(curve[:, 0]) <= 0)):
-            raise ValueError("Curve needs 2–32 ordered points spanning [0, 1]")
-        object.__setattr__(self, "curve", tuple(map(tuple, curve)))
+        for name in CURVE_KEYS:
+            curve = np.asarray(getattr(self, name), dtype=np.float64)
+            if (curve.ndim != 2 or curve.shape[1] != 2 or not 2 <= len(curve) <= 32
+                    or not np.isfinite(curve).all() or np.any((curve < 0) | (curve > 1))
+                    or curve[0, 0] != 0 or curve[-1, 0] != 1 or np.any(np.diff(curve[:, 0]) <= 0)):
+                raise ValueError("Curve needs 2–32 ordered points spanning [0, 1]")
+            object.__setattr__(self, name, tuple(map(tuple, curve)))
+
+
+CURVE_KEYS = ("curve", "curve_r", "curve_g", "curve_b")
+
+
+def _curve_slopes(xp, yp):
+    """Fritsch-Carlson (PCHIP) tangents: a smooth curve through every point that never overshoots them."""
+    h, d = np.diff(xp), np.diff(yp) / np.diff(xp)
+    m = np.zeros_like(yp)
+    if len(xp) == 2:
+        return np.full_like(yp, d[0])
+    w1, w2 = 2 * h[1:] + h[:-1], h[1:] + 2 * h[:-1]
+    same = d[:-1] * d[1:] > 0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        m[1:-1] = np.where(same, (w1 + w2) / (w1 / d[:-1] + w2 / d[1:]), 0)
+    for end, (h0, h1, d0, d1) in ((0, (h[0], h[1], d[0], d[1])), (-1, (h[-1], h[-2], d[-1], d[-2]))):
+        slope = ((2 * h0 + h1) * d0 - h0 * d1) / (h0 + h1)
+        if np.sign(slope) != np.sign(d0): slope = 0
+        elif np.sign(d0) != np.sign(d1) and abs(slope) > 3 * abs(d0): slope = 3 * d0
+        m[end] = slope
+    return m
+
+
+def curve_values(curve, x):
+    """The tone curve through its control points, evaluated at x in [0, 1]; also used to draw the editor."""
+    xp, yp = np.asarray(curve, dtype=np.float64).T
+    m = _curve_slopes(xp, yp)
+    x = np.clip(np.asarray(x, dtype=np.float64), 0, 1)
+    i = np.clip(np.searchsorted(xp, x) - 1, 0, len(xp) - 2)
+    h = xp[i + 1] - xp[i]; t = (x - xp[i]) / h
+    t2, t3 = t * t, t * t * t
+    y = ((2 * t3 - 3 * t2 + 1) * yp[i] + (t3 - 2 * t2 + t) * h * m[i]
+         + (-2 * t3 + 3 * t2) * yp[i + 1] + (t3 - t2) * h * m[i + 1])
+    return np.clip(y, 0, 1)
+
+
+def _map_curve(encoded, curve):
+    """Display-encoded control points; preserve out-of-range values by the end tangents."""
+    xp, yp = np.asarray(curve, dtype=np.float64).T
+    m = _curve_slopes(xp, yp)
+    # A 4096-entry table keeps big images fast; linear steps of 1/4095 are far below 8-bit visibility.
+    grid = np.linspace(0, 1, 4096)
+    mapped = np.interp(encoded, grid, curve_values(curve, grid)).astype(np.float32)
+    mapped = np.where(encoded < 0, yp[0] + encoded * m[0], mapped)
+    return np.where(encoded > 1, yp[-1] + (encoded - 1) * m[-1], mapped).astype(np.float32)
 
 
 def _point_adjust(rgb: np.ndarray, settings: Adjustments) -> np.ndarray:
@@ -103,14 +152,14 @@ def _point_adjust(rgb: np.ndarray, settings: Adjustments) -> np.ndarray:
                   + np.tile(LUMA, (3, 1)) * (1 - settings.saturation)) * settings.contrast
         affine = np.column_stack((matrix, np.full(3, .18 * (1 - settings.contrast), dtype=np.float32)))
         rgb = cv2.transform(rgb, affine)
-    if settings.curve != ((0., 0.), (1., 1.)):
-        # Display-encoded control points; preserve out-of-range values by end slopes.
+    identity = ((0., 0.), (1., 1.))
+    if any(getattr(settings, name) != identity for name in CURVE_KEYS):
         encoded = linear_to_srgb(rgb)
-        xp, yp = np.asarray(settings.curve).T
-        mapped = np.interp(encoded, xp, yp).astype(np.float32)
-        mapped = np.where(encoded < 0, yp[0] + encoded * (yp[1] - yp[0]) / (xp[1] - xp[0]), mapped)
-        mapped = np.where(encoded > 1, yp[-1] + (encoded - 1) * (yp[-1] - yp[-2]) / (xp[-1] - xp[-2]), mapped)
-        rgb = srgb_to_linear(mapped)
+        if settings.curve != identity: encoded = _map_curve(encoded, settings.curve)
+        for channel, name in enumerate(CURVE_KEYS[1:]):
+            if getattr(settings, name) != identity:
+                encoded[..., channel] = _map_curve(encoded[..., channel], getattr(settings, name))
+        rgb = srgb_to_linear(encoded)
     return rgb
 
 

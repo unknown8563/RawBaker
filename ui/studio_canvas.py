@@ -1,25 +1,50 @@
 """Canvas gestures in normalized image coordinates; no edits are committed mid-drag."""
 from PyQt5.QtCore import Qt, pyqtSignal, QPointF, QRectF
 from PyQt5.QtGui import QPixmap, QImage, QPainter, QColor, QPen, QPolygonF
-from PyQt5.QtWidgets import QWidget, QGraphicsView, QGraphicsScene, QGraphicsPixmapItem
-from core.render_engine import to_pixels
+from PyQt5.QtWidgets import (QWidget, QGraphicsView, QGraphicsScene, QGraphicsPixmapItem, QVBoxLayout, QHBoxLayout,
+                             QPushButton, QButtonGroup)
+from core.render_engine import to_pixels, CURVE_KEYS, curve_values
+
+IDENTITY = [[0., 0.], [.5, .5], [1., 1.]]
+CURVE_COLORS = {"curve": "#d8b48e", "curve_r": "#e0605a", "curve_g": "#6cc070", "curve_b": "#5a8fe0"}
 
 
 class CurveEditor(QWidget):
     edited = pyqtSignal(object)
+    dragging = pyqtSignal(object)  # live points while a point is dragged; edited still fires once on release
 
     def __init__(self):
         super().__init__()
-        self.points = [[0., 0.], [.5, .5], [1., 1.]]
+        self.curves = {key: [list(pair) for pair in IDENTITY] for key in CURVE_KEYS}
+        self.key = "curve"  # the channel being edited; edited/dragging carry its points
         self.active = None
         self.setMinimumSize(170, 140)
-        self.setToolTip("점을 드래그하세요. 빈 곳을 누르면 점 추가, 오른쪽 클릭은 점 삭제.\nDrag points; click to add; right-click to remove.")
+        self.setToolTip("점을 드래그하세요. 빈 곳을 누르면 점 추가, 오른쪽 클릭은 점 삭제, 더블클릭은 직선으로 초기화.\nDrag points; click to add; right-click to remove; double-click to reset.")
+
+    @property
+    def points(self):
+        return self.curves[self.key]
+
+    @points.setter
+    def points(self, value):
+        self.curves[self.key] = value
 
     def set_curve(self, points):
         self.points = [list(pair) for pair in points]; self.update()
 
+    def set_curves(self, edit):
+        """Load every channel from an edit dict; missing ones are straight lines."""
+        self.curves = {key: [list(pair) for pair in edit.get(key, IDENTITY)] for key in CURVE_KEYS}; self.update()
+
+    def set_channel(self, key):
+        self.key = key; self.active = None; self.update()
+
     def position(self, pair):
         return QPointF(12+pair[0]*(self.width()-24), self.height()-12-pair[1]*(self.height()-24))
+
+    def line(self, points):
+        xs = [i / 64 for i in range(65)]
+        return QPolygonF([self.position(pair) for pair in zip(xs, curve_values(points, xs))])
 
     def paintEvent(self, event):
         painter = QPainter(self); painter.setRenderHint(QPainter.Antialiasing)
@@ -27,9 +52,13 @@ class CurveEditor(QWidget):
         for value in (0, .25, .5, .75, 1):
             painter.drawLine(self.position((value,0)), self.position((value,1)))
             painter.drawLine(self.position((0,value)), self.position((1,value)))
-        painter.setPen(QPen(QColor("#d8b48e"), 2))
-        painter.drawPolyline(QPolygonF([self.position(pair) for pair in self.points]))
-        painter.setBrush(QColor("#d8b48e"))
+        for key in CURVE_KEYS:  # the other channels stay visible, faint
+            if key != self.key and any(x != y for x, y in self.curves[key]):
+                color = QColor(CURVE_COLORS[key]); color.setAlpha(90); painter.setPen(QPen(color, 1))
+                painter.drawPolyline(self.line(self.curves[key]))
+        painter.setPen(QPen(QColor(CURVE_COLORS[self.key]), 2))
+        painter.drawPolyline(self.line(self.points))
+        painter.setBrush(QColor(CURVE_COLORS[self.key]))
         for pair in self.points: painter.drawEllipse(self.position(pair), 4, 4)
 
     def mousePressEvent(self, event):
@@ -56,11 +85,29 @@ class CurveEditor(QWidget):
             x = max(self.points[index-1][0]+1e-6, min(self.points[index+1][0]-1e-6, x))
             self.points[index][0] = x
         self.points[index][1] = max(0, min(1, 1-(event.localPos().y()-12)/(self.height()-24)))
-        self.update()
+        self.update(); self.dragging.emit([list(pair) for pair in self.points])
 
     def mouseReleaseEvent(self, event):
         if self.active is not None:
             self.active = None; self.edited.emit(self.points)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.active = None; self.points = [list(pair) for pair in IDENTITY]; self.update(); self.edited.emit(self.points)
+
+
+def curve_panel(editor):
+    """The curve editor under a row of channel buttons: RGB (brightness), R, G, B."""
+    panel = QWidget(); box = QVBoxLayout(panel); box.setContentsMargins(0, 0, 0, 0); box.setSpacing(4)
+    row = QHBoxLayout(); row.setSpacing(2); group = QButtonGroup(panel)
+    for key, text in zip(CURVE_KEYS, ("RGB", "R", "G", "B")):
+        button = QPushButton(text); button.setCheckable(True); button.setChecked(key == editor.key)
+        button.setStyleSheet(f"QPushButton:checked{{color:{CURVE_COLORS[key]};font-weight:600}}")
+        button.setToolTip("밝기 전체 곡선\nOverall brightness curve" if key == "curve" else f"{text} 채널만 조정\n{text} channel only")
+        button.clicked.connect(lambda _, k=key: editor.set_channel(k)); group.addButton(button); row.addWidget(button)
+    box.addLayout(row); box.addWidget(editor, 1)
+    panel.channel_buttons = group
+    return panel
 
 
 class StudioCanvas(QGraphicsView):

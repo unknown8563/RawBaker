@@ -12,7 +12,7 @@ QCoreApplication.addLibraryPath(str(Path(PyQt5.__file__).parent/'Qt5/plugins'))
 from PyQt5.QtWidgets import QApplication,QLabel,QPushButton
 from PyQt5.QtGui import QFontDatabase,QDesktopServices
 from ui.editor_window import EditorWindow
-from ui.brand import BrandAbout,CHANNEL,DISCORD
+from ui.brand import BrandAbout,CHANNEL
 from version import VERSION_TUPLE
 from core.project import encode
 app=QApplication([]);root=Path(sys.argv[1])
@@ -20,14 +20,15 @@ QSettings.setDefaultFormat(QSettings.IniFormat);QSettings.setPath(QSettings.IniF
 w=EditorWindow(lang_key=sys.argv[2],storage_root=root/'sessions',offer_recovery=False)
 w.resize(1024,768);w.show();app.processEvents();before=encode(w.project.state)
 assert 'Rajdhani' in QFontDatabase().families() and 'Pretendard' in QFontDatabase().families()
-assert w.brand_header.height()==44
-button=w.brand_header.findChild(QPushButton,'brandAboutButton');assert button.size().width()==24 and button.accessibleName()
+from PyQt5.QtWidgets import QWidget
+assert w.findChild(QWidget,'brandHeader') is None and w.findChild(QPushButton,'brandAboutButton') is None
+assert any(a.text() in ('RawBaker 정보','About RawBaker') for m in w.menuBar().actions() if m.menu() for a in m.menu().actions())
 about=BrandAbout(w);about.show();app.processEvents()
-assert '.'.join(map(str,VERSION_TUPLE[:2])) in about.findChild(QLabel,'aboutVersion').text()
+assert about.findChild(QLabel,'aboutVersion').text()=='Beta-Ver.'+'.'.join(map(str,VERSION_TUPLE[:3]))
 assert about.width()<=w.width() and about.height()<=768
 opened=[];QDesktopServices.openUrl=lambda url:opened.append(url.toString())
 next(b for b in about.findChildren(QPushButton) if '@unknown8563' in b.text()).click();assert opened==[CHANNEL]
-next(b for b in about.findChildren(QPushButton) if "Discord" in b.text()).click();assert opened==[CHANNEL,DISCORD]
+assert not any('Discord' in b.text() for b in about.findChildren(QPushButton))  # rule 2026-12-10: no Discord in program info
 assert about.updates.controller.state=="idle"
 assert about.updates.action.isEnabled()
 about.licenses.click();assert about.pages.currentIndex()==1

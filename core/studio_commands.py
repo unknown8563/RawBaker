@@ -37,9 +37,13 @@ def add_layer(project, document_id, kind, photo_id=None, text="RawBaker"):
     state = deepcopy(project.state)
     doc = state["documents"][document_id]
     key = str(uuid4())
-    data = {"photo_id": photo_id} if kind == "photo" else ({'adjustments':{}} if kind=='adjustment' else ({"text": text, "font": "Noto Sans KR", "size": 64, "color": "#ffffff"} if kind == "text" else {"color": "#e6a66b"}))
-    doc["layers"].append(dict(id=key, kind=kind, name=text if kind == "text" else kind,
-        x=doc["width"]*.1, y=doc["height"]*.1, width=doc["width"]*.6, height=doc["height"]*.5,
+    count = len(doc["layers"])
+    colors = ("#e6a66b", "#6fa8dc", "#93c47d", "#e06666", "#8e7cc3", "#f1c232")
+    data = {"photo_id": photo_id} if kind == "photo" else ({'adjustments':{}} if kind=='adjustment' else ({"text": text, "font": "Noto Sans KR", "size": 64, "color": "#ffffff"} if kind == "text" else {"color": colors[count % len(colors)]}))
+    step = min(doc["width"], doc["height"])*.04*(count % 6)  # each new layer lands a little lower-right of the last
+    names = {"photo": "사진", "rectangle": "사각형", "ellipse": "타원"}
+    doc["layers"].append(dict(id=key, kind=kind, name=text if kind == "text" else names.get(kind, kind),
+        x=doc["width"]*.1+step, y=doc["height"]*.1+step, width=doc["width"]*.6, height=doc["height"]*.5,
         rotation=0., opacity=1., visible=True, locked=False, mask=None, data=data, blend_mode='normal'))
     if kind=='adjustment':doc['layers'][-1].update(x=0.,y=0.,width=doc['width'],height=doc['height'],name='조정 레이어')
     project._change(state)

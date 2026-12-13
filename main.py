@@ -58,6 +58,9 @@ def main():
         smoke_root = tempfile.TemporaryDirectory(prefix="rawbaker-smoke-")
         QSettings.setDefaultFormat(QSettings.IniFormat)
         QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, smoke_root.name)
+    from PyQt5.QtCore import Qt as _Qt, QTranslator, QLibraryInfo
+    # The Windows title-bar "?" button does nothing in this app; remove it from every dialog.
+    QApplication.setAttribute(_Qt.AA_DisableWindowContextHelpButton)
     app = QApplication(sys.argv)
     app.setApplicationName("RawBaker")
     app.setOrganizationName("RawBaker")
@@ -71,6 +74,14 @@ def main():
             raise ValueError("Smoke language must be ko or en")
         lang_key = requested
     lang = load_lang(lang_key)
+    if lang_key == "ko":
+        # Korean OK/Cancel/Save/Discard in Qt's own dialogs (input boxes, message boxes).
+        qt_ko = QTranslator(app)
+        # QLibraryInfo mangles non-ASCII install paths (e.g. a Korean project folder); derive it from the package.
+        import PyQt5
+        folders = [str(Path(PyQt5.__file__).parent / "Qt5" / "translations"), QLibraryInfo.location(QLibraryInfo.TranslationsPath)]
+        if any(qt_ko.load("qtbase_ko", folder) for folder in folders):
+            app.installTranslator(qt_ko)
 
     # App icon
     icon_path = Path(BASE_DIR) / "assets" / "icon.ico"
@@ -92,6 +103,10 @@ def main():
         win = StudioWindow(lang, lang_key, storage_root=Path(smoke_root.name)/"sessions" if smoke_root else None,
                            offer_recovery=not bool(smoke_root))
     win.show()
+    # Files or folders handed to the program (dropped on its icon, "Open with") go straight into the batch list.
+    opened = [arg for arg in sys.argv[1:] if not arg.startswith("-") and Path(arg).exists() and not arg.lower().endswith(".rbproj")]
+    if opened and hasattr(win, "batch_add_paths") and not smoke_root:
+        QTimer.singleShot(0, lambda: win.batch_add_paths(opened))
     if smoke_root:
         # Deterministic startup check for packaged builds, with isolated user state.
         output = Path(sys.argv[sys.argv.index("--smoke-test")+1])

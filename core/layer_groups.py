@@ -85,12 +85,13 @@ def make_group(project,document_id,layer_ids,name='새 그룹'):
     project._change(state);return key
 
 
-def change_group(project,document_id,group_id,update=None,ungroup=False):
+def change_group(project,document_id,group_id,update=None,ungroup=False,force=False):
     state=deepcopy(project.state);doc=state['documents'][document_id];group=doc.get('groups',{}).get(group_id)
     if group is None:raise ValueError('그룹이 없습니다.')
     if group_locked(doc,{'group_id':group.get('parent_id')}) or (group['locked'] and (ungroup or set(update or {})!={'locked'})):raise ValueError('잠긴 그룹입니다.')
     if ungroup:
-        if group.get('blend_mode','pass')!='pass':raise ValueError('격리 그룹은 통과 모드로 변경한 뒤 해제하세요.')
+        # force: the caller confirmed that the group's opacity, blend mode and mask are dropped with it.
+        if group.get('blend_mode','pass')!='pass' and not force:raise ValueError('격리 그룹은 통과 모드로 변경한 뒤 해제하세요.')
         for layer in doc['layers']:
             if layer.get('group_id')==group_id:
                 layer.pop('group_id');layer['visible']=layer['visible'] and group['visible']
@@ -108,6 +109,7 @@ def set_clipping(project,document_id,layer_id,enabled):
     state=deepcopy(project.state);doc=state['documents'][document_id];layers=doc['layers']
     index=next(i for i,l in enumerate(layers) if l.get('id')==layer_id);layer=layers[index]
     if layer['locked'] or group_locked(doc,layer):raise ValueError('잠긴 레이어 또는 그룹입니다.')
+    if enabled and layer.get('kind')=='adjustment':raise ValueError('조정 레이어에는 클리핑 마스크를 쓸 수 없습니다.')
     if enabled and (index==0 or layers[index-1].get('group_id')!=layer.get('group_id')):
         raise ValueError('같은 그룹 안의 아래 레이어가 필요합니다.')
     layer['clipped']=enabled

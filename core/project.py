@@ -107,6 +107,10 @@ def validate(state: dict) -> None:
             if studio_options["max_side"] is not None: number(studio_options["max_side"], 1, 30000)
             if type(studio_options["suffix"]) is not str or len(studio_options["suffix"]) > 200:
                 raise ProjectError("잘못된 출력 접미사입니다.")
+        if "batch" in ui["options"]:
+            from core.batch import validate_batch
+            try: validate_batch(ui["options"]["batch"], state["photos"])
+            except ValueError as error: raise ProjectError(str(error)) from error
         names = ui.get("photo_names", {})
         if type(names) is not dict or any(k not in state["photos"] or type(v) is not str or not v for k, v in names.items()):
             raise ProjectError("잘못된 사진 이름입니다.")

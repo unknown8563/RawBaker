@@ -19,7 +19,7 @@ from uuid import uuid4
 
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer, QStandardPaths, QLockFile, QSize, QSettings
 
-from PyQt5.QtGui import QIcon, QPixmap
+from PyQt5.QtGui import QIcon, QPixmap, QImage
 
 from PyQt5.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QPushButton,
 
@@ -35,15 +35,16 @@ from core.project_store import save_project, load_project
 
 from core.edit_spec import GLOBAL_KEYS, BANDS, globals_only
 
-from core.render_engine import Adjustments, RenderCancelled
+from core.render_engine import Adjustments, RenderCancelled, to_pixels
 
 from core.studio_render import PhotoRenderer, render_document, normalized_layer
 
 from core.studio_commands import edit_photos, linear_copy, add_layer, change_layer
 
 from core.studio_export import export_image
+from ui.editor_batch import EditorBatch
 
-from ui.studio_canvas import StudioCanvas, CurveEditor
+from ui.studio_canvas import StudioCanvas, CurveEditor, curve_panel
 
 from ui.studio_navigator import Navigator
 
@@ -95,7 +96,7 @@ class StudioJob(QThread):
 
 
 
-class StudioWindow(QMainWindow):
+class StudioWindow(EditorBatch, QMainWindow):
 
     def __init__(self, lang=None, lang_key="ko", *, storage_root=None, offer_recovery=True):
 
@@ -145,7 +146,6 @@ class StudioWindow(QMainWindow):
 
         self.loading_controls = False
 
-        self.legacy_windows = []
 
         self.resize(1366, 860)
 
@@ -371,82 +371,6 @@ class StudioWindow(QMainWindow):
 
 
 
-    def _batch_tab(self):
-
-        page = QWidget()
-
-        shell = QHBoxLayout(page); shell.setContentsMargins(40, 24, 40, 24)
-
-        card = QWidget(); card.setMaximumWidth(620)
-
-        layout = QVBoxLayout(card); layout.setSpacing(14)
-
-        shell.addStretch(); shell.addWidget(card, 1); shell.addStretch()
-
-        heading = QLabel(self.tr_text("선택 사진을 보정 그대로 내보내기", "Export selected photos with their edits"))
-
-        heading.setStyleSheet("font-size:22px;font-weight:600;padding:8px 0 18px 0")
-
-        layout.addWidget(heading)
-
-        self.export_form = QFormLayout(); self.export_form.setVerticalSpacing(14)
-
-        self.format = QComboBox(); self.format.addItems(["PNG", "JPEG", "TIFF", "WEBP"])
-
-        self.quality = QSpinBox(); self.quality.setRange(1, 100); self.quality.setValue(95)
-
-        self.bits = QComboBox(); self.bits.addItems(["16", "8"])
-
-        self.long_side = QSpinBox(); self.long_side.setRange(0, 30000); self.long_side.setSpecialValueText(self.tr_text("원본 크기", "Original size"))
-
-        self.dpi = QSpinBox(); self.dpi.setRange(1, 9600); self.dpi.setValue(300)
-
-        self.metadata = QComboBox()
-
-        for text, value in [(self.tr_text("모두 제거", "Remove all"), "remove_all"), (self.tr_text("GPS 제거", "Remove GPS"), "remove_gps"), (self.tr_text("유지", "Keep"), "keep")]:
-
-            self.metadata.addItem(text, value)
-
-        self.suffix = QLineEdit("_edited")
-
-        self.collision = QComboBox()
-
-        for text, value in [(self.tr_text("새 번호", "Rename"), "rename"), (self.tr_text("건너뛰기", "Skip"), "skip"), (self.tr_text("출력 덮어쓰기", "Replace output"), "overwrite")]:
-
-            self.collision.addItem(text, value)
-
-        for widget in (self.format, self.bits, self.metadata, self.collision): widget.currentIndexChanged.connect(self.export_settings_changed)
-
-        for widget in (self.quality, self.long_side, self.dpi):
-
-            widget.setKeyboardTracking(False); widget.valueChanged.connect(self.export_settings_changed)
-
-        self.suffix.editingFinished.connect(self.export_settings_changed)
-
-        for label, widget in [(self.tr_text("파일 형식", "Format"), self.format), (self.tr_text("품질", "Quality"), self.quality), (self.tr_text("PNG 비트 깊이", "PNG bits"), self.bits),
-
-                              (self.tr_text("긴 변", "Long side"), self.long_side), ("DPI", self.dpi),
-
-                              ("EXIF", self.metadata), (self.tr_text("이름 뒤에 붙이기", "Name suffix"), self.suffix),
-
-                              (self.tr_text("이름 충돌", "Name collision"), self.collision)]:
-
-            self.export_form.addRow(label, widget)
-
-        layout.addLayout(self.export_form)
-
-        self.button(self.tr_text("선택 사진 내보내기", "Export selected photos"), self.export_photos, layout).setProperty("primary", True)
-
-        self.button(self.tr_text("프로젝트 없이 파일만 일괄 변환", "Batch files without a project"), self.legacy_batch, layout)
-
-        layout.addWidget(QLabel(self.tr_text("PNG는 8/16비트, 다른 형식은 8비트 sRGB로 저장합니다. JPEG 투명 영역은 흰색입니다.", "PNG: 8/16-bit; other formats: 8-bit sRGB. JPEG transparency is flattened onto white.")))
-
-        layout.addStretch()
-
-        self.tabs.addTab(page, self.tr_text("일괄 변환", "Batch"))
-
-
-
     def _adjust_tab(self):
 
         page = QWidget(); layout = QHBoxLayout(page); layout.setContentsMargins(0, 0, 0, 0); layout.setSpacing(1)
@@ -582,9 +506,9 @@ class StudioWindow(QMainWindow):
 
         self.curve.setVisible(False)  # Text parser retained for backwards-compatible scripted controls.
 
-        self.curve_graph = CurveEditor(); self.curve_graph.edited.connect(self.graph_curve_changed)
+        self.curve_graph = CurveEditor(); self.curve_graph.edited.connect(self.graph_curve_changed); self.curve_graph.dragging.connect(lambda p: self.preview_adjust(self.curve_graph.key, p))
 
-        advanced_form.addRow(self.tr_text("톤 커브", "Tone curve"), self.curve_graph)
+        advanced_form.addRow(self.tr_text("톤 커브", "Tone curve"), curve_panel(self.curve_graph))
 
         self.band = QComboBox()
         for key in BANDS: self.band.addItem(localize(BAND_LABELS[key], self), key)
@@ -1003,6 +927,7 @@ class StudioWindow(QMainWindow):
         self.photos.blockSignals(False)
 
         self.filmstrip.blockSignals(False)
+        self.queue_thumbnails()
 
         self.documents.blockSignals(True)
         # QTabWidget.clear() removes tabs but retains their QWidget pages.
@@ -1025,13 +950,13 @@ class StudioWindow(QMainWindow):
 
             self.document_id = next(iter(self.project.state["documents"]), None)
 
-        options = self.project.state["ui"]["options"].get("studio_export", {"format": "PNG"})
+        options = self.project.state["ui"]["options"].get("studio_export", {"format": "JPEG"})
 
         if options:
 
-            self.format.setCurrentText(options.get("format", "PNG")); self.bits.setCurrentText(str(options.get("bits", 16)))
+            self.format.setCurrentText(options.get("format", "JPEG")); self.bits.setCurrentText(str(options.get("bits", 16)))
 
-            self.quality.setValue(options.get("quality", 95)); self.dpi.setValue(options.get("dpi", 300)); self.long_side.setValue(options.get("max_side") or 0)
+            self.quality.setValue(options.get("quality", 100)); self.dpi.setValue(options.get("dpi", 300)); self.long_side.setValue(options.get("max_side") or 0)
 
             self.metadata.setCurrentIndex(max(0, self.metadata.findData(options.get("metadata", "remove_all"))))
 
@@ -1106,6 +1031,8 @@ class StudioWindow(QMainWindow):
             state["photos"].pop(key); state["ui"].get("photo_names", {}).pop(key, None)
 
         state["ui"]["photo_order"] = [key for key in state["ui"]["photo_order"] if key not in keys]
+        from core.batch import forget_photos
+        forget_photos(state, set(keys))
 
         used = {photo["asset_id"] for photo in state["photos"].values()}
 
@@ -1145,7 +1072,7 @@ class StudioWindow(QMainWindow):
 
         self.curve.setText(", ".join(f"{x:g}:{y:g}" for x, y in (edit or {}).get("curve", ((0, 0), (.5, .5), (1, 1)))))
 
-        self.curve_graph.set_curve((edit or {}).get("curve", ((0, 0), (.5, .5), (1, 1))))
+        self.curve_graph.set_curves(edit or {})
 
         self.loading_controls = False
 
@@ -1243,7 +1170,7 @@ class StudioWindow(QMainWindow):
 
         if edit is not None:
 
-            edit["curve"] = deepcopy(points); self.commit_edit(edit)
+            edit[self.curve_graph.key] = deepcopy(points); self.commit_edit(edit)
 
 
 
@@ -1331,7 +1258,10 @@ class StudioWindow(QMainWindow):
 
         if edit is None: return
 
-        choices = [(group, index, f"{group} {index+1}: " + (item["mask"]["kind"] if group == "masks" else item["kind"]))
+        names = {"brush": self.tr_text("브러시", "Brush"), "linear": self.tr_text("선형", "Linear"), "radial": self.tr_text("원형", "Radial"),
+                 "clone": self.tr_text("복제 도장", "Clone"), "heal": self.tr_text("잡티 제거", "Heal")}
+        titles = {"masks": self.tr_text("부분 보정", "Local edit"), "retouch": self.tr_text("리터치", "Retouch")}
+        choices = [(group, index, f"{titles[group]} {index+1} · " + names.get(kind := (item["mask"]["kind"] if group == "masks" else item["kind"]), kind))
 
                    for group in ("masks", "retouch") for index, item in enumerate(edit.get(group, []))]
 
@@ -1344,6 +1274,8 @@ class StudioWindow(QMainWindow):
                 group, index, _ = next(value for value in choices if value[2] == selected)
 
                 edit[group].pop(index); self.commit_edit(edit)
+
+        else: self.status.setText(self.tr_text("지울 부분 보정이나 리터치가 없습니다.", "There are no local edits or retouches to remove."))
 
 
 
@@ -1471,6 +1403,38 @@ class StudioWindow(QMainWindow):
         else: self._launch_preview()
 
 
+
+    def queue_thumbnails(self):
+        """Small renders for photos never previewed yet, so every list entry shows its picture."""
+        if getattr(self, "thumb_job", None) or not hasattr(self, "jobs"): return
+        self.thumb_failed = getattr(self, "thumb_failed", set())
+        keys = [k for k in self.project.state["ui"]["photo_order"] if k not in self.thumb_icons and k not in self.thumb_failed and k in self.project.state["photos"]]
+        if not keys: return
+        project, renderer = Project(self.project.root, self.project.state), PhotoRenderer()  # own renderer: not shared across threads
+        def run(cancelled, progress):
+            done = []
+            for key in keys:
+                if cancelled(): break
+                try: done.append((key, to_pixels(renderer.photo(project, key, 160, cancelled), 8)))
+                except RenderCancelled: break
+                except Exception: done.append((key, None))  # unreadable file: keep the name-only entry
+            return done
+        job = StudioJob(run, self); self.thumb_job = job; self.jobs.append(job)
+        def display(done):
+            for key, pixels in done:
+                if pixels is None: self.thumb_failed.add(key); continue
+                if key in self.thumb_icons: continue
+                h, w, channels = pixels.shape
+                image = QImage(pixels.data, w, h, pixels.strides[0], QImage.Format_RGBA8888 if channels == 4 else QImage.Format_RGB888).copy()
+                icon = self.thumb_icons[key] = QIcon(QPixmap.fromImage(image).scaled(96, 72, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                for listing in (self.photos, self.filmstrip):
+                    for index in range(listing.count()):
+                        if listing.item(index).data(Qt.UserRole) == key: listing.item(index).setIcon(icon)
+        def finished():
+            self.thumb_job = None; self.jobs.remove(job); job.deleteLater()
+            if not job.cancel.is_set(): self.queue_thumbnails()  # photos imported while this batch ran
+        job.result.connect(display)
+        job.finished.connect(finished); job.start()
 
     def _launch_preview(self):
 
@@ -1950,7 +1914,9 @@ class StudioWindow(QMainWindow):
 
         width, height = QSpinBox(), QSpinBox()
 
-        for spin, value in [(width, 1920), (height, 1080)]: spin.setRange(1, 30000); spin.setValue(value)
+        dialog.setMinimumWidth(300); form.setContentsMargins(16, 14, 16, 12); form.setVerticalSpacing(8)
+        for spin, value in [(width, 1920), (height, 1080)]:
+            spin.setRange(1, 30000); spin.setValue(value); spin.setSuffix(" px"); spin.setMinimumWidth(160)
 
         form.addRow(self.tr_text("너비", "Width"), width); form.addRow(self.tr_text("높이", "Height"), height)
 
@@ -2212,16 +2178,6 @@ class StudioWindow(QMainWindow):
 
 
 
-    def legacy_batch(self):
-
-        from ui.main_window import MainWindow
-
-        window = MainWindow(self.lang, self.lang_key)
-
-        self.legacy_windows.append(window); window.show()
-
-
-
     def change_language(self):
 
         selected = "en" if self.lang_key == "ko" else "ko"
@@ -2236,6 +2192,7 @@ class StudioWindow(QMainWindow):
 
         if self.io_busy:
 
+            self.status.setText(self.tr_text("작업 중에는 닫을 수 없습니다. 끝나거나 취소한 뒤 닫으세요.", "Can't close while working. Wait or cancel, then close."))
             event.ignore(); return
 
         if not getattr(self, "closing_approved", False) and encode(self.project.state) != self.saved:
@@ -2248,11 +2205,6 @@ class StudioWindow(QMainWindow):
 
         self.autosave.stop(); self.debounce.stop(); self.preview_request = None
 
-        for window in self.legacy_windows:
-
-            if window.isVisible() and not window.close():
-
-                event.ignore(); self.autosave.start(); return
 
         for job in list(self.jobs): job.cancel.set()
 

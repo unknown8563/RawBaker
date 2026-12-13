@@ -17,7 +17,7 @@ def main():
         parser.add_argument("--" + key, type=float, default=getattr(Adjustments(), key))
     args = parser.parse_args()
     try:
-        settings = Adjustments(**{key: getattr(args, key) for key in Adjustments.__dataclass_fields__ if key != "curve"})
+        settings = Adjustments(**{key: getattr(args, key) for key in Adjustments.__dataclass_fields__ if not key.startswith("curve")})
         frame = render(decode_photo(args.source), settings)
         if args.max_side is not None:
             frame = resize(frame, args.max_side)

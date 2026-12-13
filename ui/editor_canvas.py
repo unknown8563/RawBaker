@@ -1,7 +1,7 @@
 """Editor canvas selection and corner transform gestures in document coordinates."""
 import math
 from PyQt5.QtCore import Qt, pyqtSignal, QPointF, QRectF
-from PyQt5.QtGui import QColor, QPen, QBrush, QPainterPath, QPolygonF, QPixmap, QPainter
+from PyQt5.QtGui import QColor, QPen, QBrush, QPainterPath, QPolygonF, QPixmap, QPainter, QImage, QTransform
 from PyQt5.QtWidgets import QGraphicsItem
 from ui.studio_canvas import StudioCanvas
 
@@ -14,12 +14,16 @@ class EditorCanvas(StudioCanvas):
     maskPainted = pyqtSignal(object)
     maskPreview = pyqtSignal(object)
     maskSizeStep = pyqtSignal(int)
+    moveDragged = pyqtSignal(object)  # [dx, dy] normalized while dragging; None when the drag ends or is cancelled
+    nudged = pyqtSignal(float, float)
+    layerClicked = pyqtSignal(object)  # a click without dragging: select only this layer  # arrow-key move in document pixels
 
     def __init__(self):
         super().__init__()
         self.setMouseTracking(True);self.brush_cursor=None;self.brush_position=None
         self.document_layers=[]; self.document_size=(1,1)
         self.handles=[]; self.outline_points=None; self.resize_corner=None
+        self.drag_items=[]; self.drag_offset=(0.,0.)
 
     def outline(self, points):
         for handle in self.handles:self.scene().removeItem(handle)
@@ -34,8 +38,30 @@ class EditorCanvas(StudioCanvas):
                 self.handles.append(handle)
 
     def set_frame(self, frame):
+        self.clear_drag_layers()
         super().set_frame(frame)
         self.draw_area()
+
+    def set_pixels(self, pixels):
+        self.clear_drag_layers()
+        super().set_pixels(pixels)
+
+    def set_drag_layers(self, background, sprite):
+        """Show the document split into a still background and the moving layers, so a drag only moves a picture."""
+        self.clear_drag_layers()
+        w=self.image_size[0]
+        for z,pixels in ((50,background),(51,sprite)):
+            ph,pw,channels=pixels.shape
+            image=QImage(pixels.data,pw,ph,pixels.strides[0],QImage.Format_RGBA8888 if channels==4 else QImage.Format_RGB888).copy()
+            item=self.scene().addPixmap(QPixmap.fromImage(image));item.setTransformationMode(Qt.SmoothTransformation)
+            self.drag_scale=w/pw;item.setTransform(QTransform.fromScale(self.drag_scale,self.drag_scale));item.setZValue(z);self.drag_items.append(item)
+        self.image_item.setVisible(False)
+        if self.resize_corner is not None and getattr(self,'drag_target',None):self.reshape_outline(self.drag_target)
+        else:self.shift_outline(*self.drag_offset)
+
+    def clear_drag_layers(self):
+        for item in self.drag_items:self.scene().removeItem(item)
+        self.drag_items=[];self.image_item.setVisible(True)
 
     def set_area(self, points=None, inverted=False):
         self.area_points=points; self.area_inverted=inverted; self.draw_area()
@@ -57,13 +83,68 @@ class EditorCanvas(StudioCanvas):
     def cancel_gesture(self):
         self.maskPreview.emit(None)
         self.hide_brush_cursor()
+        if getattr(self,'move_start',None) is not None:self.move_start=None;self.shift_outline(0,0);self.clear_drag_layers();self.moveDragged.emit(None)
+        if self.resize_corner is not None and self.outline_points:self.clear_drag_layers();self.reshape_outline(self.outline_points);self.moveDragged.emit(None)
         self.edit_points=[];self.resize_corner=None;self.points=[]
         if self.overlay is not None:self.scene().removeItem(self.overlay);self.overlay=None
         self.unsetCursor()
 
+    def shift_outline(self,dx,dy):
+        """Slide the selection outline and handles with the pointer; the real move is committed on release."""
+        w,h=self.image_size;self.drag_offset=(dx,dy)
+        if self.selection:self.selection.setPos(dx*w,dy*h)
+        if len(self.drag_items)==2:self.drag_items[1].setPos(dx*w,dy*h)
+        if getattr(self,'extra_outline',None) is not None:self.extra_outline.setPos(dx*w,dy*h)
+        for handle,(x,y) in zip(self.handles,self.outline_points or []):handle.setPos((x+dx)*w,(y+dy)*h)
+
+    def drag_active(self):
+        return getattr(self,'move_start',None) is not None or self.resize_corner is not None
+
+    def corner_target(self,pos):
+        """Outline after dragging the grabbed corner to pos, mirroring how the window applies the resize."""
+        w,h=self.image_size;pts=[(x*w,y*h) for x,y in self.outline_points];i=self.resize_corner
+        q=self.mapToScene(pos);qx,qy=q.x(),q.y()
+        if getattr(self,'projective_handles',False):
+            pts[i]=(qx,qy)
+        else:
+            ax,ay=pts[(i+2)%4];e1=(pts[(i+1)%4][0]-ax,pts[(i+1)%4][1]-ay);e3=(pts[(i+3)%4][0]-ax,pts[(i+3)%4][1]-ay)
+            tx,ty=qx-ax,qy-ay
+            if getattr(self,'uniform_resize',False):  # several layers scale together, keeping proportions
+                dx,dy=e1[0]+e3[0],e1[1]+e3[1];s1=s3=max(.01,(tx*dx+ty*dy)/max(dx*dx+dy*dy,1e-8))
+            else:
+                det=e1[0]*e3[1]-e1[1]*e3[0]
+                if abs(det)<1e-9:return None
+                s1=max(1e-3,(tx*e3[1]-ty*e3[0])/det);s3=max(1e-3,(e1[0]*ty-e1[1]*tx)/det)
+            b1=(ax+s1*e1[0],ay+s1*e1[1]);b3=(ax+s3*e3[0],ay+s3*e3[1])
+            pts[(i+1)%4]=b1;pts[(i+3)%4]=b3;pts[i]=(b1[0]+s3*e3[0],b1[1]+s3*e3[1])
+        return [(x/w,y/h) for x,y in pts]
+
+    def reshape_outline(self,points):
+        """Stretch the grabbed layers' picture and outline to the dragged corners without re-rendering."""
+        w,h=self.image_size;self.drag_target=points
+        old=QPolygonF([QPointF(x*w,y*h) for x,y in self.outline_points]);new=QPolygonF([QPointF(x*w,y*h) for x,y in points])
+        if self.selection:self.selection.setPolygon(new)
+        for handle,(x,y) in zip(self.handles,points):handle.setPos(x*w,y*h)
+        transform=QTransform()
+        if QTransform.quadToQuad(old,new,transform) and getattr(self,'extra_outline',None) is not None:self.extra_outline.setTransform(transform)
+        if len(self.drag_items)==2:
+            if QTransform.quadToQuad(old,new,transform):
+                k=self.drag_scale;self.drag_items[1].setTransform(QTransform.fromScale(k,k)*transform)
+
+    def move_offset(self,pos,modifiers):
+        x,y=self.raw_normalized(pos);dx,dy=x-self.move_start[0],y-self.move_start[1]
+        if modifiers&Qt.ShiftModifier:  # Shift keeps the move on one axis
+            if abs(dx*self.image_size[0])>=abs(dy*self.image_size[1]):dy=0.
+            else:dx=0.
+        return [dx,dy]
+
     def keyPressEvent(self,event):
         if event.key()==Qt.Key_Escape:
             self.cancel_gesture();event.accept();return
+        arrows={Qt.Key_Left:(-1,0),Qt.Key_Right:(1,0),Qt.Key_Up:(0,-1),Qt.Key_Down:(0,1)}
+        if self.tool=='move' and event.key() in arrows:
+            step=10. if event.modifiers()&Qt.ShiftModifier else 1.
+            self.nudged.emit(arrows[event.key()][0]*step,arrows[event.key()][1]*step);event.accept();return
         if self.tool=='mask_brush' and event.key() in (Qt.Key_BracketLeft,Qt.Key_BracketRight):
             self.maskSizeStep.emit(-5 if event.key()==Qt.Key_BracketLeft else 5);event.accept();return
         super().keyPressEvent(event)
@@ -112,8 +193,9 @@ class EditorCanvas(StudioCanvas):
             for i,(x,y) in enumerate(self.outline_points):
                 p=self.mapFromScene(QPointF(x*w,y*h))
                 if (p-event.pos()).manhattanLength()<14:
-                    self.resize_corner=i;self.resize_start=event.pos();event.accept();return
-        if event.button()==Qt.LeftButton and self.tool=='move':
+                    self.resize_corner=i;self.resize_start=event.pos();self.drag_target=None
+                    self.moveDragged.emit([0.,0.]);event.accept();return  # start preparing the drag picture now
+        if event.button()==Qt.LeftButton and self.tool in ('move','transform'):
             nx,ny=self.raw_normalized(event.pos());dw,dh=self.document_size;x,y=nx*dw,ny*dh
             picked=None
             for layer in reversed(self.document_layers):
@@ -122,8 +204,15 @@ class EditorCanvas(StudioCanvas):
                 import numpy as np
                 try:lx,ly=map_points(np.linalg.inv(layer_matrix(layer)),[[x,y]])[0]
                 except ValueError:continue
-                if 0<=lx<=layer['width'] and 0<=ly<=layer['height']:picked=layer['id'];break
-            self.layerPicked.emit(picked)
+                if 0<=lx<=layer['width'] and 0<=ly<=layer['height']:
+                    if layer['kind']=='ellipse' and (lx/layer['width']-.5)**2+(ly/layer['height']-.5)**2>.25:continue  # outside the oval
+                    picked=layer['id'];break
+            self.layerPicked.emit(picked);self.press_picked=picked
+            super().mousePressEvent(event)
+            self.move_start=self.raw_normalized(event.pos()) if picked else None
+            if picked is None:self.points=[]
+            else:self.drag_offset=(0.,0.);self.moveDragged.emit([0.,0.])  # start preparing the drag picture now
+            return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self,event):
@@ -147,6 +236,8 @@ class EditorCanvas(StudioCanvas):
             self.overlay=self.scene().addPath(path,pen);self.overlay.setZValue(120)
             event.accept();return
         if self.resize_corner is not None:
+            target=self.corner_target(event.pos())
+            if target:self.reshape_outline(target)
             if getattr(self,'projective_handles',False):
                 points=[list(p) for p in self.outline_points];points[self.resize_corner]=self.raw_normalized(event.pos())
                 if self.overlay is not None:self.scene().removeItem(self.overlay);self.overlay=None
@@ -159,6 +250,9 @@ class EditorCanvas(StudioCanvas):
                 pen=QPen(QColor('#bcb4ef' if valid else '#f27676'),1,Qt.DashLine);pen.setCosmetic(True)
                 self.overlay=self.scene().addPath(path,pen);self.overlay.setZValue(120)
             self.setCursor(Qt.SizeFDiagCursor);event.accept();return
+        if getattr(self,'move_start',None) is not None and self.points:
+            offset=self.move_offset(event.pos(),event.modifiers())
+            self.shift_outline(*offset);self.moveDragged.emit(offset);event.accept();return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self,event):
@@ -175,9 +269,20 @@ class EditorCanvas(StudioCanvas):
         if self.resize_corner is not None:
             corner=self.resize_corner;point=self.raw_normalized(event.pos())
             moved=(event.pos()-getattr(self,'resize_start',event.pos())).manhattanLength()>=3
-            self.cancel_gesture()
-            if moved:self.cornerResized.emit(corner,point)
+            self.resize_corner=None;self.unsetCursor();self.moveDragged.emit(None)
+            if self.overlay is not None:self.scene().removeItem(self.overlay);self.overlay=None
+            if moved:self.cornerResized.emit(corner,point)  # the committed render replaces the drag picture
+            else:self.clear_drag_layers();self.reshape_outline(self.outline_points)
             event.accept();return
-        if event.button()==Qt.LeftButton and self.points and self.tool=='move':
-            self.points.append(self.normalized(event.pos()))
+        if event.button()==Qt.LeftButton and self.tool in ('move','transform'):
+            start,self.move_start=getattr(self,'move_start',None),None
+            if start is None or not self.points:
+                self.points=[];event.accept();return
+            offset=[0.,0.]
+            if (event.pos()-self.mapFromScene(QPointF(start[0]*self.image_size[0],start[1]*self.image_size[1]))).manhattanLength()>=2:
+                self.move_start=start;offset=self.move_offset(event.pos(),event.modifiers());self.move_start=None
+            self.moveDragged.emit(None)
+            if offset==[0.,0.]:
+                self.points=[];self.shift_outline(0,0);self.clear_drag_layers();self.layerClicked.emit(getattr(self,'press_picked',None));event.accept();return
+            self.points=[start,[start[0]+offset[0],start[1]+offset[1]]]
         super().mouseReleaseEvent(event)

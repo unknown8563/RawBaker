@@ -39,7 +39,7 @@ class EditorGroups:
 
                 chain=list(reversed(ancestors(doc,layer.get('group_id'))));item.setData(Qt.UserRole+1,layer.get('group_id'))
 
-                item.setText('    '*len(chain)+(localize('클립 · ', self) if layer.get('clipped') else '')+layer['name'])
+                item.setText('    '*len(chain)+(localize('클립 · ', self) if layer.get('clipped') else '')+localize(layer['name'], self))
 
                 for depth,group in enumerate(chain):
 
@@ -136,8 +136,13 @@ class EditorGroups:
         key=self.current_group()
 
         if key:
-
-            try:change_group(self.project,self.document_id,key,ungroup=True);self.refresh()
+            group=self.project.state['documents'][self.document_id]['groups'][key];force=False
+            if group.get('blend_mode','pass')!='pass':
+                from PyQt5.QtWidgets import QMessageBox
+                answer=QMessageBox.question(self,'RawBaker',localize('이 그룹의 투명도·혼합 모드·마스크는 그룹과 함께 사라져 모양이 달라질 수 있습니다. 그룹을 해제할까요?', self),QMessageBox.Yes|QMessageBox.Cancel,QMessageBox.Cancel)
+                if answer!=QMessageBox.Yes:return
+                force=True
+            try:change_group(self.project,self.document_id,key,ungroup=True,force=force);self.refresh()
 
             except ValueError as error:self.error(error)
 

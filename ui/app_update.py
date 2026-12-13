@@ -111,7 +111,7 @@ class UpdatePanel(QWidget):
         title = QLabel(tr('앱 업데이트', 'App updates'))
         title.setStyleSheet('font-weight:600;color:#D35400;')
         layout.addWidget(title)
-        self.version = QLabel(tr('현재 버전: ', 'Current version: ') + current_version() + (' · PREVIEW' if IS_BETA else ''))
+        self.version = QLabel(tr('현재 버전: ', 'Current version: ') + current_version())  # the Beta- prefix already marks a preview
         self.version.setWordWrap(True)
         layout.addWidget(self.version)
         self.status = QLabel()
